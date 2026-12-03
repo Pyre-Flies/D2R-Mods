@@ -144,7 +144,7 @@ static constexpr D2RL::PluginInfo ControllerQoLPluginInfo {
     .abiVersion  = D2RL_PLUGIN_ABI_VERSION,
     .id          = "controller-qol-updates",
     .name        = "Controller QOL Updates",
-    .version     = "1.3.1+rev.100",
+    .version     = "1.4.0+rev.0",
     .author      = "PyreFly",
     .description = "Direct controller looting with filtered labels, inventory shortcuts, and stash navigation.",
     .flags       = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
@@ -1411,6 +1411,35 @@ namespace GroundLoot {
 
     static bool InstallPickupCalls(const D2RL::PluginContext* context) noexcept {
         if (!context || !context->exeBase) return false;
+        constexpr size_t kCallCount = std::size(QolPickupCalls::Calls);
+        bool patchMask[kCallCount]{};
+        unsigned liveCount = 0;
+        unsigned deadCount = 0;
+        bool mismatch = false;
+        for (size_t i = 0; i < kCallCount; ++i) {
+            const auto& call = QolPickupCalls::Calls[i];
+            if (call.rva == 0x4ba0ef || call.rva == 0x4bbad0) {
+                unsigned char actual[5]{};
+                SIZE_T got{};
+                if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(context->exeBase + call.rva), actual, sizeof(actual), &got) &&
+                    got == sizeof(actual) &&
+                    actual[0] == 0xCC && actual[1] == 0xCC && actual[2] == 0xCC && actual[3] == 0xCC && actual[4] == 0xCC) {
+                    patchMask[i] = false;
+                    ++deadCount;
+                    continue;
+                }
+            }
+            if (context->CheckExpectedBytes(call.rva, call.expected, sizeof(call.expected))) {
+                patchMask[i] = true;
+                ++liveCount;
+                continue;
+            }
+            char diff[256]{};
+            QolCore::FormatMismatchDiff(context->exeBase, call.rva, call.expected, sizeof(call.expected), diff, sizeof(diff));
+            D2RL::LogWarnF(context, "[QOL/Loot] Pickup CALL mismatch: %s", diff);
+            mismatch = true;
+        }
+        if (mismatch || liveCount == 0) return false;
         HMODULE pinned{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&HookPickup), &pinned)) return false;
@@ -1427,15 +1456,23 @@ namespace GroundLoot {
             VirtualFree(relay, 0, MEM_RELEASE);
             return false;
         }
+        unsigned char replacements[kCallCount][5]{};
+        for (size_t i = 0; i < kCallCount; ++i) {
+            if (patchMask[i] && !QolGlyphCalls::Encode(context->exeBase + QolPickupCalls::Calls[i].rva, reinterpret_cast<uintptr_t>(relay), replacements[i])) {
+                return false;
+            }
+        }
         // Keep the relay and pinned wrapper for process lifetime once publication
         // begins. A partial failure remains harmless because active stays false.
-        const bool published = QolPickupCalls::Publish(context->exeBase,
-            reinterpret_cast<uintptr_t>(relay),
-            [context](uintptr_t rva, const unsigned char* expected, const unsigned char* replacement) {
-                return context->PatchBytes(rva, expected, 5, replacement, 5);
-            });
-        if (published) s_PickupCallsActive.store(true);
-        return published;
+        for (size_t i = 0; i < kCallCount; ++i) {
+            if (!patchMask[i]) continue;
+            if (!context->PatchBytes(QolPickupCalls::Calls[i].rva, QolPickupCalls::Calls[i].expected, 5, replacements[i], 5)) {
+                return false;
+            }
+        }
+        s_PickupCallsActive.store(true);
+        D2RL::LogInfoF(context, "[QOL/Loot] %u guarded pickup CALL patches installed (%u dead CC sites skipped); shared game+0x471950 entry left untouched.", liveCount, deadCount);
+        return true;
     }
 
     static constexpr size_t NUM_STICKY_SLOTS = 7;
@@ -2103,10 +2140,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
                 ? "[QOL/Placards] Post-name observer installed at game+0x1FAA1D; name call+0x1FAA18 and builder+0xCBEB0 untouched."
                 : "[QOL/Placards] Label caller guard/patch failed; controller label hints unavailable.");
 
-            const bool pickupCallsOk = GroundLoot::InstallPickupCalls(context);
-            context->LogInfo(pickupCallsOk
-                ? "[QOL/Loot] Seven guarded pickup CALL patches installed; shared game+0x471950 entry left untouched."
-                : "[QOL/Loot] Pickup CALL-site guard mismatch/publication failure; native pickup behavior preserved.");
+            if (!GroundLoot::InstallPickupCalls(context)) {
+                context->LogInfo("[QOL/Loot] Pickup CALL-site guard mismatch/publication failure; native pickup behavior preserved.");
+            }
         }
     }
 
@@ -2380,7 +2416,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         ControllerQoL::SetTriggerThreshold(next.triggerThreshold); QolPortal::UpdatePriorities(next.prioritizePortals, next.prioritizeStashBoxes, next.prioritizeWaypoints, next.prioritizeShrines, next.prioritizeChests);
     });
     QolOptionsSettings::Register(context);
-    context->LogInfo("[QOL] QOL v1.3.1+rev.100 loaded: controller item features and integrated v0.6 navigation/label hooks.");
+    context->LogInfo("[QOL] QOL v1.4.0+rev.0 loaded: controller item features and integrated v0.6 navigation/label hooks.");
     return true;
 }
 

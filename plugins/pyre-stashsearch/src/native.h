@@ -36,6 +36,9 @@ inline constexpr uintptr_t IsControllerMode             = 0x0077E10;
 inline constexpr uintptr_t WidgetFindChild              = 0x0855C90;
 inline constexpr uintptr_t WidgetGetSize                = 0x08562A0;
 inline constexpr uintptr_t WidgetGetScreenPos           = 0x08562F0;
+inline constexpr uintptr_t IsControllerButtonDown       = 0x013CA70;
+inline constexpr uintptr_t GetInputManager              = 0x013CE90;
+inline constexpr uintptr_t GetSecondaryAxis             = 0x013CFF0;
 inline constexpr uintptr_t UpdateCursorWidget           = 0x08676E0;
 inline constexpr uintptr_t InitTextStyle                = 0x086D1B0;
 inline constexpr uintptr_t TextStyleCallSite            = 0x086D489;
@@ -176,6 +179,19 @@ inline constexpr uint8_t kBytes_IsControllerMode_077E10[16] = {
 inline constexpr uint8_t kBytes_UpdateCursorWidget_8676E0[16] = {
 	0x40, 0x55, 0x41, 0x57, 0x48, 0x8D, 0xAC, 0x24, 0x38, 0xFD, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0xC8
 };
+// Tail bytes at IsControllerButtonDown + 5 (0x13CA75), unaffected by a 5-byte E9 entry hook at 0x13CA70
+inline constexpr uint8_t kBytes_IsControllerButtonDownTail_13CA75[27] = {
+	0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x8B,
+	0xFA, 0x48, 0x8B, 0xF1, 0x49, 0x63, 0xD8, 0x48, 0x89, 0x7C, 0x24, 0x30, 0x48, 0x83, 0xFF, 0x08
+};
+inline constexpr uint8_t kBytes_GetInputManager_13CE90[32] = {
+	0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x8B,
+	0x0D, 0x23, 0x76, 0x47, 0x03, 0xBA, 0x6C, 0x12, 0x00, 0x00, 0x48, 0x8B, 0x0C, 0xC8, 0x8B, 0x04
+};
+inline constexpr uint8_t kBytes_GetSecondaryAxis_13CFF0[32] = {
+	0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x41,
+	0x8B, 0xF8, 0x48, 0x8B, 0xDA, 0x48, 0x8B, 0xF1, 0xE8, 0xD3, 0xF1, 0xF8, 0xFF, 0x84, 0xC0, 0x75
+};
 
 using BankPanelDrawFn = void(__fastcall*)(void* panel);
 
@@ -217,14 +233,22 @@ struct ResolvedNativePointers {
 	uintptr_t       fnSetSoftwareCursorPos       = 0;       // (0x14F690)
 	uintptr_t       fnIsControllerMode           = 0;       // (0x077E10)
 	uintptr_t       fnUpdateCursorWidget         = 0;       // (0x8676E0)
+	uintptr_t       fnGetInputManager            = 0;       // (0x13CE90)
+	uintptr_t       fnIsControllerButtonDown     = 0;       // (0x13CA70)
+	uintptr_t       fnGetSecondaryAxis           = 0;       // (0x13CFF0)
 };
 
 extern ResolvedNativePointers g_Native;
 
 void ClearResolvedPointers() noexcept;
-auto VerifyD2RExecutableSignatures(uintptr_t exeBase) noexcept -> bool;
-auto VerifyD2RCoreExports(uintptr_t exeBase, uintptr_t coreBase) noexcept -> bool;
-auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule) noexcept -> bool;
+auto VerifyD2RExecutableSignatures(
+	uintptr_t    exeBase,
+	const char** outFailedName = nullptr,
+	uintptr_t*   outFailedRva  = nullptr) noexcept -> bool;
+auto ResolveNativePointers(
+	uintptr_t    exeBase,
+	HMODULE      coreModule,
+	std::string* outFailureReason = nullptr) noexcept -> bool;
 
 // SEH-guarded memory & call wrappers (0xEB00..0xF2B0)
 auto SafeReadMemory(uintptr_t srcAddr, void* dstBuf, size_t size) noexcept -> bool;
@@ -288,6 +312,7 @@ auto SafeReadItemDuplicateKey(uintptr_t itemUnit, std::wstring_view knownShortNa
 auto SafeIsControllerMode() noexcept -> bool;
 auto SafeMoveControllerCursor(int clientX, int clientY) noexcept -> bool;
 auto SafeRefreshCursorWidget() noexcept -> bool;
+auto PollNativeControllerState(XInputControllerState* outState) noexcept -> bool;
 
 // High-level native UI & item helpers
 auto LookupLocalizedString(const char* key, size_t keyLen, std::wstring& outText) -> bool;

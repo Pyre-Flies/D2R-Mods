@@ -667,80 +667,158 @@ auto SafeRefreshCursorWidget() noexcept -> bool {
 	}
 }
 
-// 0x10500: Verifies all 25 expected native byte signatures in D2R.exe
-auto VerifyD2RExecutableSignatures(uintptr_t exeBase) noexcept -> bool {
+auto PollNativeControllerState(XInputControllerState* outState) noexcept -> bool {
+	if (outState == nullptr) {
+		return false;
+	}
+	*outState = XInputControllerState{};
+	if (g_Native.fnGetLocalPlayerSlot == 0 ||
+		g_Native.fnGetInputManager == 0 ||
+		g_Native.fnIsControllerButtonDown == 0 ||
+		g_Native.fnGetSecondaryAxis == 0 ||
+		!SafeIsControllerMode()) {
+		return false;
+	}
+	uint32_t slot = 0;
+	if (!SafeCall_GetU32NoArg(g_Native.fnGetLocalPlayerSlot, &slot) || slot >= 8) {
+		return false;
+	}
+	__try {
+		using GetInputMgrFn = void*(__fastcall*)();
+		using ButtonDownFn  = bool(__fastcall*)(void*, uint32_t, uint32_t);
+		using AxisFn        = void*(__fastcall*)(void*, float*, uint32_t);
+
+		void* const inputMgr = reinterpret_cast<GetInputMgrFn>(g_Native.fnGetInputManager)();
+		if (inputMgr == nullptr) {
+			return false;
+		}
+		const auto buttonFn = reinterpret_cast<ButtonDownFn>(g_Native.fnIsControllerButtonDown);
+		uint16_t   buttons  = 0;
+		if (buttonFn(inputMgr, slot, 0x1000)) {
+			buttons |= kXInputGamepadA;
+		}
+		if (buttonFn(inputMgr, slot, 0x0100)) {
+			buttons |= kXInputGamepadLeftShoulder;
+		}
+		if (buttonFn(inputMgr, slot, 0x0200)) {
+			buttons |= kXInputGamepadRightShoulder;
+		}
+		outState->Gamepad.wButtons      = buttons;
+		outState->Gamepad.bLeftTrigger  = buttonFn(inputMgr, slot, 0x0400) ? 255 : 0;
+		outState->Gamepad.bRightTrigger = buttonFn(inputMgr, slot, 0x0800) ? 255 : 0;
+
+		float axis[2]{};
+		(void)reinterpret_cast<AxisFn>(g_Native.fnGetSecondaryAxis)(inputMgr, axis, slot);
+		if (!std::isfinite(axis[0]) || !std::isfinite(axis[1]) ||
+			std::abs(axis[0]) > 1.05f || std::abs(axis[1]) > 1.05f) {
+			return false;
+		}
+		outState->Gamepad.sThumbRX = static_cast<int16_t>(
+			std::clamp<long>(std::lround(axis[0] * 32767.0f), -32767L, 32767L));
+		outState->Gamepad.sThumbRY = static_cast<int16_t>(
+			std::clamp<long>(std::lround(axis[1] * 32767.0f), -32767L, 32767L));
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		*outState = XInputControllerState{};
+		return false;
+	}
+}
+
+// 0x10500: Verifies all expected native byte signatures in D2R.exe
+auto VerifyD2RExecutableSignatures(
+	uintptr_t    exeBase,
+	const char** outFailedName,
+	uintptr_t*   outFailedRva) noexcept -> bool {
+	if (outFailedName != nullptr) {
+		*outFailedName = nullptr;
+	}
+	if (outFailedRva != nullptr) {
+		*outFailedRva = 0;
+	}
 	if (exeBase == 0) {
 		return false;
 	}
-	return VerifyBytesN(exeBase, Rva::BankPanelDraw, kBytes_BankPanelDraw_23AA60, sizeof(kBytes_BankPanelDraw_23AA60)) &&
-		VerifyBytes16(exeBase, Rva::GetLocalPlayerSlot, kBytes_GetLocalPlayerSlot_08B2D0) &&
-		VerifyBytes16(exeBase, Rva::GetLocalPlayerUnit, kBytes_GetLocalPlayerUnit_09A480) &&
-		VerifyBytes16(exeBase, Rva::FindClientUnitByIdAndType, kBytes_FindClientUnitByIdAndType_09A5D0) &&
-		VerifyBytes16(exeBase, Rva::GetUnitInventory, kBytes_GetUnitInventory_34A360) &&
-		VerifyBytes16(exeBase, Rva::InventoryGetFirstItem, kBytes_InventoryGetFirstItem_388C10) &&
-		VerifyBytes16(exeBase, Rva::ItemGetNextInventoryItem, kBytes_ItemGetNextInventoryItem_38ABA0) &&
-		VerifyBytes16(exeBase, Rva::BuildItemFullDescription, kBytes_BuildItemFullDescription_3E2B634) &&
-		VerifyBytes16(exeBase, Rva::GetDataTables, kBytes_GetDataTables_300A90) &&
-		VerifyBytesN(exeBase, Rva::GetLocalizedStringById, kBytes_GetLocalizedStringById_3E2B730, sizeof(kBytes_GetLocalizedStringById_3E2B730)) &&
-		VerifyBytes32(exeBase, Rva::InventoryGridGetItems, kBytes_InventoryGridGetItems_2C49F0) &&
-		VerifyBytes16(exeBase, Rva::WidgetFindChild, kBytes_WidgetFindChild_855C90) &&
-		VerifyBytes16(exeBase, Rva::BankPanelGetSelectedTab, kBytes_BankPanelGetSelectedTab_23AF50) &&
-		VerifyBytes16(exeBase, Rva::TabBarSelectTab, kBytes_TabBarSelectTab_878FB0) &&
-		VerifyBytes16(exeBase, Rva::BankPanelGetSharedPageCount, kBytes_GetSharedStashPageCount_23B060) &&
-		VerifyBytes16(exeBase, Rva::BankPanelIsShowingPrevSeason, kBytes_IsShowingPrevSeason_23B910) &&
-		VerifyBytes16(exeBase, Rva::BankPanelGetSelectedRecord, kBytes_GetSelectedSharedRecord_23AD80) &&
-		VerifyBytes16(exeBase, Rva::BankPanelUpdateActiveView, kBytes_UpdateActiveStashView_23E630) &&
-		VerifyBytes16(exeBase, Rva::WidgetGetScreenPos, kBytes_WidgetGetScreenPos_8562F0) &&
-		VerifyBytes16(exeBase, Rva::WidgetGetSize, kBytes_WidgetGetSize_8562A0) &&
-		VerifyBytes32(exeBase, Rva::InitTextStyle, kBytes_InitTextStyle_86D1B0) &&
-		VerifyBytes32(exeBase, Rva::DrawStyledText, kBytes_DrawStyledText_902E20) &&
-		VerifyBytes32(exeBase, Rva::MeasureStyledText, kBytes_MeasureStyledText_903CD0) &&
-		VerifyBytes32(exeBase, Rva::DrawFilledRect, kBytes_DrawFilledRect_657B90) &&
-		VerifyBytesN(exeBase, Rva::TextStyleCallSite, kBytes_TextStyleCallSite_86D489, sizeof(kBytes_TextStyleCallSite_86D489)) &&
-		VerifyBytesN(exeBase, Rva::DrawTextCallSite, kBytes_DrawTextCallSite_888B8D, sizeof(kBytes_DrawTextCallSite_888B8D));
-}
-
-// 0x10220: Verifies D2RCore.dll function pointer table matches D2R.exe RVAs
-auto VerifyD2RCoreExports(uintptr_t exeBase, uintptr_t coreBase) noexcept -> bool {
-	if (exeBase == 0 || coreBase == 0) {
-		return false;
-	}
-	struct Pair {
-		uintptr_t coreOffset;
-		uintptr_t exeRva;
+	struct SigCheck {
+		const char*    name;
+		uintptr_t      rva;
+		const uint8_t* bytes;
+		size_t         size;
 	};
-	constexpr Pair kExpectedPairs[] = {
-		{ CoreRva::PtrGetLocalPlayerSlot,           Rva::GetLocalPlayerSlot           },
-		{ CoreRva::PtrGetLocalPlayerUnit,           Rva::GetLocalPlayerUnit           },
-		{ CoreRva::PtrBankPanelGetSelectedTab,      Rva::BankPanelGetSelectedTab      },
-		{ CoreRva::PtrBankPanelIsShowingPrevSeason, Rva::BankPanelIsShowingPrevSeason },
-		{ CoreRva::PtrBankPanelGetSharedPageCount,  Rva::BankPanelGetSharedPageCount  },
-		{ CoreRva::PtrBankPanelGetSelectedRecord,   Rva::BankPanelGetSelectedRecord   },
-		{ CoreRva::PtrBankPanelUpdateActiveView,    Rva::BankPanelUpdateActiveView    },
+	const SigCheck checks[] = {
+		{ "BankPanelDraw", Rva::BankPanelDraw, kBytes_BankPanelDraw_23AA60, sizeof(kBytes_BankPanelDraw_23AA60) },
+		{ "GetLocalPlayerSlot", Rva::GetLocalPlayerSlot, kBytes_GetLocalPlayerSlot_08B2D0, sizeof(kBytes_GetLocalPlayerSlot_08B2D0) },
+		{ "GetLocalPlayerUnit", Rva::GetLocalPlayerUnit, kBytes_GetLocalPlayerUnit_09A480, sizeof(kBytes_GetLocalPlayerUnit_09A480) },
+		{ "FindClientUnitByIdAndType", Rva::FindClientUnitByIdAndType, kBytes_FindClientUnitByIdAndType_09A5D0, sizeof(kBytes_FindClientUnitByIdAndType_09A5D0) },
+		{ "GetUnitInventory", Rva::GetUnitInventory, kBytes_GetUnitInventory_34A360, sizeof(kBytes_GetUnitInventory_34A360) },
+		{ "InventoryGetFirstItem", Rva::InventoryGetFirstItem, kBytes_InventoryGetFirstItem_388C10, sizeof(kBytes_InventoryGetFirstItem_388C10) },
+		{ "ItemGetNextInventoryItem", Rva::ItemGetNextInventoryItem, kBytes_ItemGetNextInventoryItem_38ABA0, sizeof(kBytes_ItemGetNextInventoryItem_38ABA0) },
+		{ "GetDataTables", Rva::GetDataTables, kBytes_GetDataTables_300A90, sizeof(kBytes_GetDataTables_300A90) },
+		{ "InventoryGridGetItems", Rva::InventoryGridGetItems, kBytes_InventoryGridGetItems_2C49F0, sizeof(kBytes_InventoryGridGetItems_2C49F0) },
+		{ "WidgetFindChild", Rva::WidgetFindChild, kBytes_WidgetFindChild_855C90, sizeof(kBytes_WidgetFindChild_855C90) },
+		{ "BankPanelGetSelectedTab", Rva::BankPanelGetSelectedTab, kBytes_BankPanelGetSelectedTab_23AF50, sizeof(kBytes_BankPanelGetSelectedTab_23AF50) },
+		{ "TabBarSelectTab", Rva::TabBarSelectTab, kBytes_TabBarSelectTab_878FB0, sizeof(kBytes_TabBarSelectTab_878FB0) },
+		{ "BankPanelGetSharedPageCount", Rva::BankPanelGetSharedPageCount, kBytes_GetSharedStashPageCount_23B060, sizeof(kBytes_GetSharedStashPageCount_23B060) },
+		{ "BankPanelIsShowingPrevSeason", Rva::BankPanelIsShowingPrevSeason, kBytes_IsShowingPrevSeason_23B910, sizeof(kBytes_IsShowingPrevSeason_23B910) },
+		{ "BankPanelGetSelectedRecord", Rva::BankPanelGetSelectedRecord, kBytes_GetSelectedSharedRecord_23AD80, sizeof(kBytes_GetSelectedSharedRecord_23AD80) },
+		{ "BankPanelUpdateActiveView", Rva::BankPanelUpdateActiveView, kBytes_UpdateActiveStashView_23E630, sizeof(kBytes_UpdateActiveStashView_23E630) },
+		{ "WidgetGetScreenPos", Rva::WidgetGetScreenPos, kBytes_WidgetGetScreenPos_8562F0, sizeof(kBytes_WidgetGetScreenPos_8562F0) },
+		{ "WidgetGetSize", Rva::WidgetGetSize, kBytes_WidgetGetSize_8562A0, sizeof(kBytes_WidgetGetSize_8562A0) },
+		{ "InitTextStyle", Rva::InitTextStyle, kBytes_InitTextStyle_86D1B0, sizeof(kBytes_InitTextStyle_86D1B0) },
+		{ "DrawStyledText", Rva::DrawStyledText, kBytes_DrawStyledText_902E20, sizeof(kBytes_DrawStyledText_902E20) },
+		{ "MeasureStyledText", Rva::MeasureStyledText, kBytes_MeasureStyledText_903CD0, sizeof(kBytes_MeasureStyledText_903CD0) },
+		{ "DrawFilledRect", Rva::DrawFilledRect, kBytes_DrawFilledRect_657B90, sizeof(kBytes_DrawFilledRect_657B90) },
+		{ "TextStyleCallSite", Rva::TextStyleCallSite, kBytes_TextStyleCallSite_86D489, sizeof(kBytes_TextStyleCallSite_86D489) },
+		{ "DrawTextCallSite", Rva::DrawTextCallSite, kBytes_DrawTextCallSite_888B8D, sizeof(kBytes_DrawTextCallSite_888B8D) },
 	};
-	for (const auto& pair : kExpectedPairs) {
-		const uintptr_t coreSlot = SafeAddRva(coreBase, pair.coreOffset);
-		const uintptr_t expected = SafeAddRva(exeBase, pair.exeRva);
-		uint64_t        actual   = 0;
-		if (coreSlot == 0 || expected == 0 || !SafeReadU64(reinterpret_cast<const uint64_t*>(coreSlot), &actual) || actual != expected) {
+	for (const auto& check : checks) {
+		if (!VerifyBytesN(exeBase, check.rva, check.bytes, check.size)) {
+			if (outFailedName != nullptr) {
+				*outFailedName = check.name;
+			}
+			if (outFailedRva != nullptr) {
+				*outFailedRva = check.rva;
+			}
 			return false;
 		}
 	}
-	const uintptr_t activeUnitIdAddr = SafeAddRva(coreBase, CoreRva::ActiveSharedStashUnitId);
-	uint32_t        dummy            = 0;
-	return activeUnitIdAddr != 0 && SafeReadU32(reinterpret_cast<const uint32_t*>(activeUnitIdAddr), &dummy);
+	return true;
 }
 
-auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule) noexcept -> bool {
+auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule, std::string* outFailureReason) noexcept -> bool {
+	if (outFailureReason != nullptr) {
+		outFailureReason->clear();
+	}
 	const auto coreBase = reinterpret_cast<uintptr_t>(coreModule);
 	if (exeBase == 0 || coreBase == 0) {
+		if (outFailureReason != nullptr) {
+			*outFailureReason = "missing exeBase or D2RCore.dll handle";
+		}
 		return false;
 	}
-	if (!VerifyD2RExecutableSignatures(exeBase) || !VerifyD2RCoreExports(exeBase, coreBase)) {
+	const char* failedName = nullptr;
+	uintptr_t   failedRva  = 0;
+	if (!VerifyD2RExecutableSignatures(exeBase, &failedName, &failedRva)) {
+		if (outFailureReason != nullptr) {
+			char msg[192]{};
+			std::snprintf(msg, sizeof(msg), "D2R.exe signature mismatch at %s (RVA 0x%llX)",
+				failedName ? failedName : "unknown", static_cast<unsigned long long>(failedRva));
+			*outFailureReason = msg;
+		}
 		return false;
 	}
-	const uintptr_t activeUnitIdAddr = SafeAddRva(coreBase, CoreRva::ActiveSharedStashUnitId);
-	if (activeUnitIdAddr == 0) {
+
+	const auto fnGetItemName = reinterpret_cast<uintptr_t>(GetProcAddress(coreModule, "GetItemName"));
+	if (fnGetItemName == 0) {
+		if (outFailureReason != nullptr) {
+			*outFailureReason = "D2RCore.dll missing export GetItemName";
+		}
+		return false;
+	}
+	const auto fnGetStringById = reinterpret_cast<uintptr_t>(GetProcAddress(coreModule, "GetNamespacedStringById"));
+	if (fnGetStringById == 0) {
+		if (outFailureReason != nullptr) {
+			*outFailureReason = "D2RCore.dll missing export GetNamespacedStringById";
+		}
 		return false;
 	}
 
@@ -753,9 +831,9 @@ auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule) noexcept -> bo
 	g_Native.fnInventoryGetFirstItem      = SafeAddRva(exeBase, Rva::InventoryGetFirstItem);
 	g_Native.fnItemGetNextInventoryItem   = SafeAddRva(exeBase, Rva::ItemGetNextInventoryItem);
 	g_Native.fnItemGetLocationPage        = SafeAddRva(exeBase, Rva::ItemGetLocationPage);
-	g_Native.fnBuildItemFullDescription   = SafeAddRva(exeBase, Rva::BuildItemFullDescription);
+	g_Native.fnBuildItemFullDescription   = fnGetItemName;
 	g_Native.fnGetDataTables              = SafeAddRva(exeBase, Rva::GetDataTables);
-	g_Native.fnGetLocalizedStringById     = SafeAddRva(exeBase, Rva::GetLocalizedStringById);
+	g_Native.fnGetLocalizedStringById     = fnGetStringById;
 	g_Native.fnInventoryGridGetItems      = SafeAddRva(exeBase, Rva::InventoryGridGetItems);
 	g_Native.fnDrawFilledRect             = SafeAddRva(exeBase, Rva::DrawFilledRect);
 	g_Native.fnWidgetFindChild            = SafeAddRva(exeBase, Rva::WidgetFindChild);
@@ -765,7 +843,7 @@ auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule) noexcept -> bo
 	g_Native.fnBankPanelIsPrevSeason      = SafeAddRva(exeBase, Rva::BankPanelIsShowingPrevSeason);
 	g_Native.fnBankPanelGetSelectedRecord = SafeAddRva(exeBase, Rva::BankPanelGetSelectedRecord);
 	g_Native.fnBankPanelUpdateActiveView  = SafeAddRva(exeBase, Rva::BankPanelUpdateActiveView);
-	g_Native.ptrActiveSharedStashUnitId   = reinterpret_cast<uint32_t*>(activeUnitIdAddr);
+	g_Native.ptrActiveSharedStashUnitId   = nullptr;
 	g_Native.fnInitTextStyle              = SafeAddRva(exeBase, Rva::InitTextStyle);
 	g_Native.fnDrawStyledText             = SafeAddRva(exeBase, Rva::DrawStyledText);
 	g_Native.fnMeasureStyledText          = SafeAddRva(exeBase, Rva::MeasureStyledText);
@@ -794,6 +872,13 @@ auto ResolveNativePointers(uintptr_t exeBase, HMODULE coreModule) noexcept -> bo
 	}
 	if (VerifyBytes16(exeBase, Rva::UpdateCursorWidget, kBytes_UpdateCursorWidget_8676E0)) {
 		g_Native.fnUpdateCursorWidget = SafeAddRva(exeBase, Rva::UpdateCursorWidget);
+	}
+	if (VerifyBytesN(exeBase, Rva::IsControllerButtonDown + 5, kBytes_IsControllerButtonDownTail_13CA75, sizeof(kBytes_IsControllerButtonDownTail_13CA75)) &&
+		VerifyBytes32(exeBase, Rva::GetInputManager, kBytes_GetInputManager_13CE90) &&
+		VerifyBytes32(exeBase, Rva::GetSecondaryAxis, kBytes_GetSecondaryAxis_13CFF0)) {
+		g_Native.fnIsControllerButtonDown = SafeAddRva(exeBase, Rva::IsControllerButtonDown);
+		g_Native.fnGetInputManager        = SafeAddRva(exeBase, Rva::GetInputManager);
+		g_Native.fnGetSecondaryAxis       = SafeAddRva(exeBase, Rva::GetSecondaryAxis);
 	}
 	return true;
 }
@@ -3004,13 +3089,15 @@ void TrackControllerPreFlyoutCursor(
 	if (cursorPt.x < 0 || cursorPt.y < 0 || !layout.pageButtonRect.IsValid()) {
 		return;
 	}
-	if (cursorPt.x < layout.pageButtonRect.x) {
-		const int headerBottom = layout.pageButtonRect.y + layout.pageButtonRect.height;
-		if (cursorPt.y >= headerBottom ||
-			state.savedPreFlyoutCursorPt.x < 0 ||
-			state.savedPreFlyoutCursorPt.y < 0) {
-			state.savedPreFlyoutCursorPt = cursorPt;
-		}
+	if (layout.pageButtonRect.Contains(cursorPt.x, cursorPt.y) ||
+		(layout.pagePickerOpen && layout.pagePickerBox.Contains(cursorPt.x, cursorPt.y))) {
+		return;
+	}
+	const int headerBottom = layout.pageButtonRect.y + layout.pageButtonRect.height;
+	if (cursorPt.y >= headerBottom ||
+		state.savedPreFlyoutCursorPt.x < 0 ||
+		state.savedPreFlyoutCursorPt.y < 0) {
+		state.savedPreFlyoutCursorPt = cursorPt;
 	}
 }
 
@@ -3028,7 +3115,8 @@ void OnControllerFlyoutToggled(
 		if (cursorPt.x >= 0 && cursorPt.y >= 0) {
 			const bool cursorInStash =
 				layout.pageButtonRect.IsValid() &&
-				cursorPt.x < layout.pageButtonRect.x &&
+				!layout.pageButtonRect.Contains(cursorPt.x, cursorPt.y) &&
+				!(layout.pagePickerOpen && layout.pagePickerBox.Contains(cursorPt.x, cursorPt.y)) &&
 				cursorPt.y >= (layout.pageButtonRect.y + layout.pageButtonRect.height);
 			if (state.savedPreFlyoutCursorPt.x < 0 ||
 				state.savedPreFlyoutCursorPt.y < 0 ||

@@ -364,11 +364,9 @@ bool CheckMenuRoute(uintptr_t game,uintptr_t provider) noexcept {
     __try {
         using namespace QolMenuRoute;
         return ValidLinks(game,provider,*reinterpret_cast<const uintptr_t*>(game+Slot),
-            reinterpret_cast<const unsigned char*>(game+Thunk),
-            *reinterpret_cast<const uintptr_t*>(game+Import),
-            *reinterpret_cast<const uintptr_t*>(provider+0x70ea68)) &&
+            *reinterpret_cast<const uintptr_t*>(provider+ForwardedSlot)) &&
             std::memcmp(reinterpret_cast<const void*>(provider+Dispatcher),DispatcherBytes,sizeof(DispatcherBytes))==0 &&
-            std::memcmp(reinterpret_cast<const void*>(provider+0x463cc0),RouteBytes,sizeof(RouteBytes))==0;
+            std::memcmp(reinterpret_cast<const void*>(provider+RouteRva),RouteBytes,sizeof(RouteBytes))==0;
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
 void InstallMenuHook() noexcept {
@@ -381,7 +379,7 @@ void InstallMenuHook() noexcept {
         HMODULE pinned{};
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&HookMenuMessage),&pinned)) return;
-        const uintptr_t expected=ctx->exeBase+QolMenuRoute::Thunk;
+        const uintptr_t expected=*reinterpret_cast<const uintptr_t*>(ctx->exeBase+QolMenuRoute::Slot);
         const auto replacement=&HookMenuMessage;
         originalMenuMessage=reinterpret_cast<MenuMessageFn>(expected);
         menuHook=ctx->PatchBytes(QolMenuRoute::Slot,&expected,sizeof(expected),&replacement,sizeof(replacement));
@@ -854,6 +852,7 @@ void Cleanup() noexcept {
     groundInputActive=false;worldHudOpen=false;worldBlockingPanels=0;
     ++filterRepairGeneration;filterRepair.remaining=0;filterUiThreads=nullptr;
     QolNativeRanges::Enable(false);
+    QolNativeRanges::SetForceOverride(nullptr, nullptr);
     sharedPageInputActive.store(false);
     QolGlyphs::Shutdown();
     if(ctx && events) {
@@ -879,7 +878,7 @@ bool QolNavigation::Initialize(const D2RL::PluginContext* context,bool featureEn
     }
     auto module=GetModuleHandleW(L"D2RCore.dll");core=reinterpret_cast<uintptr_t>(module);
     nativeVerified=module && QolCore::VerifyCore(module);
-    filterFocusAdmitted=module && QolCore::VerifyFileHash(module,QolNativeProfile::CoreHash);
+    filterFocusAdmitted=false; // Loot filter panel vtable RVAs deferred on 1.4.0-beta; navigation degrades gracefully.
     if(ctx->QueryService(&filterUiThreads)!=D2RL::ServiceQueryResult::Success ||
        !D2RL::HasThreadServiceField(filterUiThreads,D2RL::ThreadServiceRequiredSize) || !filterUiThreads->runOnUiThread)filterUiThreads=nullptr;
     D2RL::SharedEvents::UiMessageListener listener{
@@ -903,7 +902,7 @@ bool QolNavigation::Initialize(const D2RL::PluginContext* context,bool featureEn
     QolNativeRanges::Enable(enabled && useL1 && menuRemap && menuHook);
     // These hooks touch guarded D2R.exe code, not private D2RCore addresses.
     QolGlyphs::Initialize(ctx,menuHook && nativeHookInstalled && skillsHook);
-    ctx->LogInfo("[QOL/Input] v1.3.1+rev.4 loaded. Native hook uses D2RLoader SDK only; no MinHook. Item actions are integrated in this QOL DLL.");
+    ctx->LogInfo("[QOL/Input] v1.4.0+rev.0 loaded. Native hook uses D2RLoader SDK only; no MinHook. Item actions are integrated in this QOL DLL.");
     ctx->LogInfo(useL1?"[QOL/Labels] L1 mode: filtered labels always ON, label press/release suppressed, main pages use triggers; Quest/Skill sub-tabs use bumpers.":nativeMode?"[QOL/Input] NATIVE mode: only the tab widget's configured left action is consumed while the selected modifier is active. Late SelectTab filtering is OFF.":"[QOL/Input] Legacy UI filtering selected. Production mode uses L1.");
     ctx->LogInfo(nativeVerified?"[QOL/Input] Exact D2RCore hash matched; native raw-state reader enabled.":"[QOL/Input] Historical action-name bridge disabled for this core; navigation uses the selected controller input provider.");
     return true;
@@ -1002,4 +1001,10 @@ bool QolNavigation::LootFilterRemapEnabled() noexcept {
 }
 bool QolNavigation::LootFilterReorderEnabled() noexcept {
     std::lock_guard lock(stateMutex);return RuleListFocused();
+}
+
+extern "C" D2RL_PLUGIN_EXPORT void __cdecl QolNativeRangesSetForceOverride(
+    QolNativeRanges::ForceOverrideFn force,
+    QolNativeRanges::ObserveResultFn observe) noexcept {
+    QolNativeRanges::SetForceOverride(force, observe);
 }

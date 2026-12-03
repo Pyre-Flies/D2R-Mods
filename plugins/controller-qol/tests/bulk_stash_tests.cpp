@@ -127,7 +127,7 @@ int main(){
         "rejecting a quantity-5 stack at 99/99 also rejects subsequent quantity-1 stacks of that class");
     {
         auto* fakeImage=static_cast<unsigned char*>(
-            VirtualAlloc(nullptr,D2R::Native::FindAdvancedStashCounterRva+4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+            VirtualAlloc(nullptr,D2R::Native::CoreGetCounterFullStatusRva+4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
         Require(fakeImage!=nullptr,"synthetic native image allocated");
         const auto fakeBase=reinterpret_cast<uintptr_t>(fakeImage);
         uint32_t fakeItem[4]{4u,610u,1u,0u};
@@ -145,9 +145,6 @@ int main(){
             "exact FindAdvancedStashCounter + GetAdvancedStashCounterByte witnesses admit counter contract");
         Require(D2R::Native::VerifiedAdvancedStashCoreBase(fakeBase)==0,
             "unwitnessed D2RCore base falls back safely to 0");
-        std::memcpy(fakeImage+D2R::Native::CoreGetMaterialsLimitRva,
-            D2R::Native::CoreMaterialsLimitWitness,
-            sizeof(D2R::Native::CoreMaterialsLimitWitness));
         std::memcpy(fakeImage+D2R::Native::CoreGetCounterFullStatusRva,
             D2R::Native::CoreCounterFullWitness,
             sizeof(D2R::Native::CoreCounterFullWitness));

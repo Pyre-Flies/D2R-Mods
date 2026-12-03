@@ -26,7 +26,7 @@ SetList setList{};
 #ifdef GEMBAG_NATIVE_TESTS
 Testing::Publisher testPublisher{};
 #endif
-constexpr unsigned char HostHash[]={0x93,0x02,0x1d,0xad,0x48,0x53,0x3b,0xcf,0xca,0x8a,0x95,0xc6,0x9a,0x0c,0xc0,0x0c,0xdb,0x90,0x08,0xa3,0xce,0x6c,0xeb,0xa1,0xd0,0x4c,0x7a,0xca,0x71,0x98,0x5a,0x10};
+constexpr unsigned char HostHash[]={0xeb,0xca,0x47,0x31,0xf2,0xa9,0xe0,0x11,0x5b,0x50,0xef,0xe3,0x97,0xb0,0xc4,0x02,0x8c,0x40,0xd1,0xf0,0xda,0x9f,0x4d,0x75,0x90,0x5c,0x03,0x50,0xce,0x2d,0x12,0xa5};
 constexpr unsigned char SetterBytes[]={0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x48,0x44,0x89,0xc6};
 template<class T> bool Read(uintptr_t address,T& value) noexcept {
     if(address<0x10000)return false;
@@ -38,12 +38,12 @@ bool Bytes(uintptr_t address,const unsigned char* value,size_t size) noexcept {
     __try {return !std::memcmp(value,reinterpret_cast<const void*>(address),size);}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
-bool SetterOwned() {return Bytes(core+0x831ed0,Profile::SetList,sizeof(Profile::SetList))&&Bytes(core+0x3d95c0,Profile::SetListInner,sizeof(Profile::SetListInner));}
+bool SetterOwned() {return Bytes(core+0xA2A210,Profile::SetList,sizeof(Profile::SetList))&&Bytes(core+0x4BED30,Profile::SetListInner,sizeof(Profile::SetListInner));}
 bool PublisherOwned(const D2RL::PluginContext* c) {
     uintptr_t target{},rva{};
-    return Read(core+0x6ffda8,target)&&Read(core+0x6ffdb0,rva)&&rva==0x535f60&&target==c->exeBase+rva &&
-        Bytes(core+0x429600,Profile::PublishMove,sizeof(Profile::PublishMove))&&
-        Bytes(core+0x424fd0,Profile::PublishEdit,sizeof(Profile::PublishEdit))&&
+    return Read(core+0x8BB010,target)&&Read(core+0x8BB018,rva)&&rva==0x535f60&&target==c->exeBase+rva &&
+        Bytes(core+0x520B40,Profile::PublishMove,sizeof(Profile::PublishMove))&&
+        Bytes(core+0x521EA0,Profile::PublishEdit,sizeof(Profile::PublishEdit))&&
         c->CheckExpectedBytes(rva,Profile::NativePublish,sizeof(Profile::NativePublish));
 }
 struct Record {uint32_t layer,id;int32_t value;uint32_t padding;};
@@ -192,10 +192,10 @@ bool Initialize(const D2RL::PluginContext* c) {
     if(report.Failures())return false;
     const auto entry=GetProcAddress(module,"SetWideListStat");
     if(!entry)return report.Fail("export=SetWideListStat unavailable; win32=%lu",GetLastError());
-    if(reinterpret_cast<uintptr_t>(entry)!=core+0x831ed0)return report.Fail("export=SetWideListStat unexpected target; expected_rva=0x831ED0 actual_offset=0x%llX",static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(entry)-core));
-    report.Bytes(core,0x831ed0,SetterBytes,"D2RCore/SetWideListStat");
+    if(reinterpret_cast<uintptr_t>(entry)!=core+0xA2A210)return report.Fail("export=SetWideListStat unexpected target; expected_rva=0xA2A210 actual_offset=0x%llX",static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(entry)-core));
+    report.Bytes(core,0xA2A210,SetterBytes,"D2RCore/SetWideListStat");
     constexpr unsigned char selector[]={0x8b,0x56,0x1c,0x85,0xd2,0xb8,0xa8,0,0,0,0x41,0xb9,0x30,0,0,0,0x4c,0x0f,0x48,0xc8};
-    report.Bytes(core,0x3d8c32,selector,"D2RCore/stat-list-selector");
+    report.Bytes(core,0x4BD3E2,selector,"D2RCore/stat-list-selector");
     report.Bytes(c->exeBase,0xce500,QolMaterials::Signatures::UiMode,"executable/UI-mode",true);
     report.Bytes(c->exeBase,0x14f1e0,QolNativeIdentifyProfile::Cursor,"executable/cursor-item",true);
     report.Bytes(c->exeBase,0x14f210,QolNativeIdentifyProfile::Mode,"executable/input-mode",true);

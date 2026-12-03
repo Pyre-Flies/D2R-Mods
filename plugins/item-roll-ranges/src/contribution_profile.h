@@ -10,7 +10,7 @@ inline constexpr unsigned char SecondaryType[]={0x66,0x83,0xb8,0x30,0x01,0x00,0x
 struct Witness {bool core;std::size_t rva;const unsigned char* bytes;std::size_t size;};
 inline constexpr Witness Witnesses[]={
     {false,0x3cff74,Shift,sizeof(Shift)},
-    {true,0x4f1e44,Parents,sizeof(Parents)},
+    {true,0x6427d4,Parents,sizeof(Parents)},
     {false,0x373970,PrimaryType,sizeof(PrimaryType)},
     {false,0x373a06,SecondaryType,sizeof(SecondaryType)},
 };

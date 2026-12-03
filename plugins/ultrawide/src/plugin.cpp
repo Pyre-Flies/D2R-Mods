@@ -104,7 +104,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginI
         .abiVersion = D2RL_PLUGIN_ABI_VERSION,
         .id = "ultrawide",
         .name = "Ultrawide",
-        .version = "1.3.5+rev.3",
+        .version = "1.4.0+rev.0",
         .author = "PyreFly",
         .description = "Ultrawide gameplay support: pillarbox/vignette removal, mouse/placard/automap unclamp, centered/full-length HUD & corner HUD anchoring, 22x22 terrain expansion, 7x7 monster pop-in fix, and configurable AI range.",
         .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks
@@ -121,9 +121,12 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* ctx) noex
     Ultrawide::MonsterPopIn::enabled.store(false, std::memory_order_relaxed);
     Ultrawide::MonsterPopIn::ClearAllStates();
 
-    if (!ctx->exeBase ||
-        !Ultrawide::Hash(reinterpret_cast<HMODULE>(ctx->exeBase), "93021DAD48533BCFCA8A95C69A0CC00CDB9008A3CE6CEBA1D04C7ACA71985A10") ||
-        !Ultrawide::Hash(GetModuleHandleW(L"D2RCore.dll"), "2A868D013D2E0830BD2D9E04B918B19E46A73CF726C833E70D089B948FDEB5A2")) {
+    const bool exeMatch =
+        Ultrawide::Hash(reinterpret_cast<HMODULE>(ctx->exeBase), "EBCA4731F2A9E0115B50EFE397B0C4028C40D1F0DA9F4D75905C0350CE2D12A5") ||
+        Ultrawide::Hash(reinterpret_cast<HMODULE>(ctx->exeBase), "A04CFAEEE9890ED0215C8AB68B6B9C0F8D5CFDEF3BC81119B8CCDC3BB4D2F30D") ||
+        Ultrawide::Hash(reinterpret_cast<HMODULE>(ctx->exeBase), "93021DAD48533BCFCA8A95C69A0CC00CDB9008A3CE6CEBA1D04C7ACA71985A10");
+    if (!ctx->exeBase || !exeMatch ||
+        !Ultrawide::Hash(GetModuleHandleW(L"D2RCore.dll"), "EE2AD5B74B4C2BD2BB76B7DBCF3A6C24E7BB5BAD005987995655CCD8E4517D2A")) {
         ctx->LogWarn("Ultrawide: exact host/Core SHA256 guard refused; plugin inert.");
         return true;
     }

@@ -11,6 +11,7 @@
 #include "portal_signatures.h"
 #include "portal_calls.h"
 #include "interaction_priority_signatures.h"
+#include "core_compatibility.h"
 
 namespace QolPortal {
 namespace {
@@ -389,9 +390,29 @@ void Initialize(const D2RL::PluginContext* ctx, bool enabled, bool directLootEna
     active.store(true);
     // This extension has separate admission: a conflict leaves the established
     // object-versus-loot priority running and preserves native combat arbitration.
+    constexpr unsigned char strippedInteractionPrefix[13] = {
+        0x45, 0x33, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
     bool interactionCompatible = true;
-    for (const auto& site : InteractionNative::Sites)
-        if (!ctx->CheckExpectedBytes(site.rva, site.bytes, site.size)) interactionCompatible = false;
+    for (const auto& site : InteractionNative::Sites) {
+        if (site.rva == InteractionNative::InteractionRva) {
+            char diff[256]{};
+            if (!QolCore::MatchProfilerStrippedBody(
+                    ctx->exeBase, site.rva, site.bytes, site.size,
+                    0x20, strippedInteractionPrefix, sizeof(strippedInteractionPrefix),
+                    0x30, 0x8D, 0x188, 0x1DA, diff, sizeof(diff))) {
+                interactionCompatible = false;
+                D2RL::LogWarnF(ctx, "[QOL/Priority] Interaction site mismatch: %s", diff);
+                break;
+            }
+        } else if (!ctx->CheckExpectedBytes(site.rva, site.bytes, site.size)) {
+            interactionCompatible = false;
+            char diff[256]{};
+            QolCore::FormatMismatchDiff(ctx->exeBase, site.rva, site.bytes, site.size, diff, sizeof(diff));
+            D2RL::LogWarnF(ctx, "[QOL/Priority] Interaction site mismatch: %s", diff);
+            break;
+        }
+    }
     if (interactionCompatible && ctx->InstallInlineHook(InteractionNative::InteractionRva,
             InteractionNative::Interaction, 16, reinterpret_cast<void*>(&Interaction),
             reinterpret_cast<void**>(&originalInteraction)) && originalInteraction)

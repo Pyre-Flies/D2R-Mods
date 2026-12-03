@@ -498,6 +498,41 @@ void TestControllerFlyoutCursorSnapAndRestore() {
 		StashSearch::ConsumeControllerFlyoutCursorRestore(state, layout, &deferredRestorePt) &&
 			deferredRestorePt.x == 180 && deferredRestorePt.y == 260,
 		"cursor restore succeeds once the overlay 'A' press latch has cleared");
+
+	// 5. Dropped-down controller flyout directly below pageButtonRect ignores cursor inside flyout & tracks rightmost grid column
+	StashSearch::SearchBarLayout dropLayout = layout;
+	dropLayout.pagePickerOpen  = true;
+	dropLayout.pagePickerBox   = { 220, 90, 180, 180 };
+	dropLayout.pageCellRects[0] = { 226, 96, 168, 48 };
+	StashSearch::ResetControllerFlyoutCursorState(state);
+	StashSearch::TrackControllerPreFlyoutCursor(state, dropLayout, POINT{ 380, 290 });
+	Check(
+		state.savedPreFlyoutCursorPt.x == 380 && state.savedPreFlyoutCursorPt.y == 290,
+		"tracks rightmost stash grid column below pageButtonRect");
+	StashSearch::TrackControllerPreFlyoutCursor(state, dropLayout, POINT{ 280, 120 });
+	Check(
+		state.savedPreFlyoutCursorPt.x == 380 && state.savedPreFlyoutCursorPt.y == 290,
+		"dropped-down open pagePickerBox cursor never overwrites savedPreFlyoutCursorPt");
+	StashSearch::TrackControllerPreFlyoutCursor(state, dropLayout, POINT{ 380, 65 });
+	Check(
+		state.savedPreFlyoutCursorPt.x == 380 && state.savedPreFlyoutCursorPt.y == 290,
+		"pageButtonRect cursor never overwrites savedPreFlyoutCursorPt");
+
+	// 6. Left-docked controller layout tracks stash grid cursor anywhere below header and ignores left-docked flyout/button
+	StashSearch::SearchBarLayout leftLayout = layout;
+	leftLayout.pageButtonRect               = { 8, 20, 34, 34 };
+	leftLayout.searchBox                    = leftLayout.pageButtonRect;
+	leftLayout.pagePickerOpen               = true;
+	leftLayout.pagePickerBox                = { 8, 80, 180, 300 };
+	StashSearch::ResetControllerFlyoutCursorState(state);
+	StashSearch::TrackControllerPreFlyoutCursor(state, leftLayout, POINT{ 300, 260 });
+	Check(
+		state.savedPreFlyoutCursorPt.x == 300 && state.savedPreFlyoutCursorPt.y == 260,
+		"left-docked layout tracks stash grid cursor across right side of screen");
+	StashSearch::TrackControllerPreFlyoutCursor(state, leftLayout, POINT{ 100, 150 });
+	Check(
+		state.savedPreFlyoutCursorPt.x == 300 && state.savedPreFlyoutCursorPt.y == 260,
+		"left-docked open pagePickerBox cursor never overwrites savedPreFlyoutCursorPt");
 }
 
 namespace {

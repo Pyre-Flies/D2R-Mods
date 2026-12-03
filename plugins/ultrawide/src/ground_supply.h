@@ -2,12 +2,15 @@
 #include "ground_supply_model.h"
 #include "ground_supply_budget.h"
 #include "ground_supply_profile.h"
+#include "native_guard.h"
 #include <D2RLPlugin/api.h>
 #include <windows.h>
-#include <bcrypt.h>
 #include <intrin.h>
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace TerrainProbe::GroundSupply {
 inline std::atomic<bool> enabled{},inGame{};
@@ -55,17 +58,45 @@ inline uintptr_t __fastcall Hook(uintptr_t owner,uintptr_t view,uintptr_t arg3,u
     busy.clear();return result;
 }
 inline bool Guards(const D2RL::PluginContext* ctx) noexcept {
-    if(!ctx->CheckExpectedBytes(Native::Entry,Native::Head,sizeof(Native::Head))) return false;
-    BCRYPT_ALG_HANDLE algorithm{};
-    if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) return false;
-    bool valid=true;
-    for(const auto& body:Native::Bodies) {
-        unsigned char bytes[4096]{},digest[32]{};
-        if(body.size>sizeof(bytes) || !Read(ctx->exeBase+body.rva,bytes,body.size) ||
-           BCryptHash(algorithm,nullptr,0,bytes,body.size,digest,sizeof(digest))<0 ||
-           std::memcmp(digest,body.hash,sizeof(digest))) {valid=false;break;}
+    if (!ctx || !ctx->exeBase) return false;
+    bool valid = true;
+    for (size_t bodyIndex = 0; bodyIndex < std::size(Native::Bodies); ++bodyIndex) {
+        const auto& body = Native::Bodies[bodyIndex];
+        size_t diffOff = 0;
+        if (!NativeGuard::CheckGuardAllowingMahoCalls(ctx, body.rva, body.bytes, body.size, diffOff, true)) {
+            unsigned char liveDiff[8]{};
+            size_t dumpLen = 0;
+            const size_t avail = (diffOff < body.size) ? (std::min)(body.size - diffOff, size_t{8}) : 0;
+            if (avail > 0 && NativeGuard::TryReadBytes(ctx->exeBase + body.rva + diffOff, liveDiff, avail)) {
+                dumpLen = avail;
+            }
+            char hexExp[24]{};
+            char hexGot[24]{};
+            NativeGuard::FormatHex8(body.bytes + diffOff, avail, hexExp);
+            if (dumpLen > 0) {
+                NativeGuard::FormatHex8(liveDiff, dumpLen, hexGot);
+            } else {
+                std::snprintf(hexGot, sizeof(hexGot), "<unreadable>");
+            }
+            D2RL::LogWarnF(ctx,
+                "GroundSupply b28: body[%zu] mismatch rva=0x%llx first_diff=+0x%zx (0x%llx) exp=%s got=%s.",
+                bodyIndex,
+                static_cast<unsigned long long>(body.rva),
+                diffOff,
+                static_cast<unsigned long long>(body.rva + diffOff),
+                hexExp,
+                hexGot);
+            valid = false;
+        }
     }
-    BCryptCloseAlgorithmProvider(algorithm,0);return valid;
+    if (!valid) return false;
+    if (!ctx->CheckExpectedBytes(Native::Entry, Native::Head, sizeof(Native::Head))) {
+        D2RL::LogWarnF(ctx,
+            "GroundSupply b28: entry head CheckExpectedBytes failed at rva=0x%llx.",
+            static_cast<unsigned long long>(Native::Entry));
+        return false;
+    }
+    return true;
 }
 inline void Install(const D2RL::PluginContext* ctx) noexcept {
     if(!Guards(ctx)) {ctx->LogWarn("GroundSupply b28: exact native guards refused; existing terrain behavior preserved.");return;}

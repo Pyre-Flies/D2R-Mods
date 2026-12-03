@@ -650,9 +650,9 @@ static bool CheckNativeProfile(uintptr_t game,uintptr_t core) noexcept {
             !std::memcmp(reinterpret_cast<const void*>(game+EventCallerRva),EventCallerBytes,sizeof(EventCallerBytes)) &&
             !std::memcmp(reinterpret_cast<const void*>(game+InputRva),InputBytes,sizeof(InputBytes)) &&
             !std::memcmp(reinterpret_cast<const void*>(game+IndexRva),IndexBytes,sizeof(IndexBytes)) &&
-            *reinterpret_cast<const uintptr_t*>(core+0x701bb0)==game+ManagerSlotRva &&
-            *reinterpret_cast<const uintptr_t*>(core+0x6fe440)==game+InputRva &&
-            *reinterpret_cast<const uintptr_t*>(core+0x7004a8)==game+IndexRva;
+            *reinterpret_cast<const uintptr_t*>(core+0x8D5BA0)==game+ManagerSlotRva &&
+            *reinterpret_cast<const uintptr_t*>(core+0x8D2E50)==game+InputRva &&
+            *reinterpret_cast<const uintptr_t*>(core+0x8BB518)==game+IndexRva;
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
 bool InstallNativeInputHook(const D2RL::PluginContext* context,const D2RL::ThreadService* threads) noexcept {

@@ -328,7 +328,7 @@ void StackCapacityTests() {
 
     {
         auto* fakeImage = static_cast<unsigned char*>(
-            VirtualAlloc(nullptr, D2R::Native::FindAdvancedStashCounterRva + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            VirtualAlloc(nullptr, D2R::Native::CoreGetCounterFullStatusRva + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
         Check(fakeImage != nullptr, "synthetic native image allocated");
         const auto fakeBase = reinterpret_cast<uintptr_t>(fakeImage);
         uint32_t fakeItem[4]{4u, 610u, 1u, 0u};
@@ -356,8 +356,8 @@ void StackCapacityTests() {
             D2R::Native::CoreCounterFullWitness,
             sizeof(D2R::Native::CoreCounterFullWitness));
         Check(D2R::Native::VerifiedAdvancedStashCoreBase(fakeBase) == fakeBase,
-            "exact 0x1BB960 + 0x3A0F20 witnesses admit D2RCore stack-limit queries");
-        fakeImage[D2R::Native::CoreGetMaterialsLimitRva] ^= 0xFFu;
+            "exact 0x47B200 witness admits D2RCore stack-limit queries");
+        fakeImage[D2R::Native::CoreGetCounterFullStatusRva] ^= 0xFFu;
         Check(D2R::Native::VerifiedAdvancedStashCoreBase(fakeBase) == 0,
             "mutated D2RCore byte immediately rejects D2RCore stack-limit queries");
 

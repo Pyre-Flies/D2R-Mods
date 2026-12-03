@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.29)
-project(ultrawide VERSION 1.3.5 LANGUAGES CXX RC ASM_MASM)
+project(ultrawide VERSION 1.4.0 LANGUAGES CXX RC ASM_MASM)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

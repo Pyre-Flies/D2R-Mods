@@ -1,4 +1,5 @@
 #pragma once
+#include "core_compatibility.h"
 #include <cstddef>
 #include <cstdint>
 namespace QolClientTransfer::Profile {
@@ -209,4 +210,12 @@ inline constexpr unsigned char OwnerSelection[]={
     0x50,0x48,0x83,0xc4,0x30,0x5b,0xc3,0x48,0x8b,0xc3,0x48,0x83,0xc4,0x30,0x5b,0xc3,
 };
 inline constexpr Site Sites[]={{0x15f8b0,Transfer,sizeof(Transfer)},{0x15eec0,StashOwner,sizeof(StashOwner)},{0x15a340,StashEligible,sizeof(StashEligible)},{0x15edb0,OwnerSelection,sizeof(OwnerSelection)}};
+inline bool MatchesTransfer(uintptr_t game, uintptr_t core, char* diagOut = nullptr, size_t diagSize = 0) noexcept {
+    constexpr size_t callOffsets[] = {0x355, 0x433, 0x516, 0x76C};
+    constexpr const char* exportNames[] = {
+        "ResolveNamespacedStringKey", "PushChatEntry", "SendAdvancedStashMove", "SendAdvancedStashMove"
+    };
+    return QolCore::MatchRelocatedCalls(
+        game, 0x15f8b0, Transfer, sizeof(Transfer), callOffsets, 4, core, exportNames, diagOut, diagSize, 0x25A, 5);
+}
 }

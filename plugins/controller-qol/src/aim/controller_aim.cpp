@@ -9,6 +9,7 @@
 #include "aim_config.h"
 #include "snap_policy.h"
 #include "native_profile.h"
+#include "native_input_profile.h"
 #include "coexistence_policy.h"
 #include "cast_observer_policy.h"
 #include "skill_toggle.h"
@@ -22,6 +23,7 @@
 #include "core_compatibility.h"
 #include "controller_aim.h"
 #include "live_settings.h"
+#include "materials_signatures.h"
 #include "portal_priority.h"
 
 namespace {
@@ -62,6 +64,7 @@ std::atomic<unsigned> controllerPlayerId{};
 std::atomic<std::uint64_t> controllerTick{};
 std::atomic<bool> rendererAdmitted{};
 std::atomic<bool> clipCorrectionAdmitted{};
+std::atomic<bool> uiModeAdmitted{};
 std::atomic<unsigned> overlayReports{};
 std::atomic<unsigned> projectionReports{}, lastProjectionStatus{99};
 SRWLOCK stateLock=SRWLOCK_INIT;
@@ -120,6 +123,14 @@ bool Foreground() noexcept {
     GetWindowThreadProcessId(GetForegroundWindow(),&process);
     return process==GetCurrentProcessId();
 }
+bool BlockingPanelOpen() noexcept {
+    if(!uiModeAdmitted.load(std::memory_order_relaxed) || !ctx || !ctx->exeBase) return false;
+    const auto testMode=NativeFunction<bool(__fastcall*)(int)>(0xce500);
+    // Suppress aim preview and reticle while fullscreen controller item panels are open
+    // (Stash 0x18, Cube 0x19, Inventory 0x01, Vendor 0x0B) so right-stick menu actions
+    // such as Stash Search dropdown scrolling never move or render the aim reticle.
+    return testMode(0x18) || testMode(0x19) || testMode(0x01) || testMode(0x0b);
+}
 // All native calls are on their natural caller or the SDK UI thread. No unit
 // pointer is published to the render callback or retained between frames.
 bool ReadView(void* expectedPlayer, View& result, bool allowPreview=false) noexcept {
@@ -130,6 +141,11 @@ bool ReadView(void* expectedPlayer, View& result, bool allowPreview=false) noexc
         result.readStage=2;
         const auto index=NativeFunction<unsigned(__fastcall*)()>(Native::IndexRva)();
         if(index>=8 || !NativeFunction<bool(__fastcall*)()>(Native::ControllerModeRva)()) return false;
+        if(BlockingPanelOpen()) {
+            manualAim.store(false);
+            requireStickRelease.store(true);
+            return false;
+        }
         result.readStage=3;
         void* const player=NativeFunction<GetPlayerFn>(Native::LocalPlayerRva)(index);
         if(!player || (expectedPlayer && player!=expectedPlayer) || Field<unsigned>(player,0)!=0) return false;
@@ -613,17 +629,35 @@ void GatherTreeIcons(unsigned char* node,TreeView& result,unsigned depth,unsigne
     if(count>96 || (count && !children))return;
     for(std::uint64_t i=0;i<count;++i)if(children[i] && *reinterpret_cast<unsigned char**>(children[i]+0x30)==node)GatherTreeIcons(children[i],result,depth+1,budget);
 }
-bool FindControlStrip(unsigned char* node,Aim::ScreenRect& rect,unsigned depth,unsigned& budget) noexcept {
+bool FindControlStrip(unsigned char* node,Aim::ScreenRect& rect,unsigned depth,unsigned& budget,bool matchLegendFallback=false) noexcept {
     if(!node || depth>6 || !budget)return false;
     --budget;if(!node[0x51])return false;
-    if(*reinterpret_cast<uintptr_t*>(node)==ctx->exeBase+0x1d740c8) {
+    const auto vtable=*reinterpret_cast<uintptr_t*>(node);
+    if(!matchLegendFallback && vtable==ctx->exeBase+0x1d740c8) {
         auto name=*reinterpret_cast<char**>(node+8);
         if(name && std::memcmp(name,"legendBG",9)==0)return ReadWidgetBounds(node,rect);
     }
+    if(matchLegendFallback && vtable==ctx->exeBase+0x1d76550) {
+        auto name=*reinterpret_cast<char**>(node+8);
+        if(name && std::memcmp(name,"Legend",7)==0)return ReadWidgetBounds(node,rect);
+    }
     auto count=*reinterpret_cast<std::uint64_t*>(node+0x60);auto children=*reinterpret_cast<unsigned char***>(node+0x58);
     if(count>128 || (count && !children))return false;
-    for(std::uint64_t i=0;i<count;++i)if(children[i] && *reinterpret_cast<unsigned char**>(children[i]+0x30)==node && FindControlStrip(children[i],rect,depth+1,budget))return true;
+    for(std::uint64_t i=0;i<count;++i)if(children[i] && *reinterpret_cast<unsigned char**>(children[i]+0x30)==node && FindControlStrip(children[i],rect,depth+1,budget,matchLegendFallback))return true;
     return false;
+}
+unsigned char* FindControllerOverlayNode(unsigned char* node,unsigned depth,unsigned& budget) noexcept {
+    if(!node || depth>2 || !budget)return nullptr;
+    --budget;if(!node[0x51])return nullptr;
+    auto name=*reinterpret_cast<char**>(node+8);
+    if(name && std::memcmp(name,"ControllerOverlay",18)==0)return node;
+    auto count=*reinterpret_cast<std::uint64_t*>(node+0x60);auto children=*reinterpret_cast<unsigned char***>(node+0x58);
+    if(count>128 || (count && !children))return nullptr;
+    for(std::uint64_t i=0;i<count;++i) {
+        if(!children[i] || *reinterpret_cast<unsigned char**>(children[i]+0x30)!=node)continue;
+        if(auto found=FindControllerOverlayNode(children[i],depth+1,budget))return found;
+    }
+    return nullptr;
 }
 TreeView ReadTreeLayout(std::uint64_t now) noexcept {
     TreeView result{};
@@ -634,7 +668,16 @@ TreeView ReadTreeLayout(std::uint64_t now) noexcept {
         auto root=*reinterpret_cast<unsigned char**>(focus+0x188);
         if(!root || !root[0x51] || *reinterpret_cast<uintptr_t*>(root)!=ctx->exeBase+0x1fd82b0)return result;
         unsigned budget=256;GatherTreeIcons(root,result,0,budget);
-        budget=512;result.stripValid=FindControlStrip(manager,result.strip,0,budget);
+        unsigned overlayBudget=256;
+        if(auto controllerOverlay=FindControllerOverlayNode(manager,0,overlayBudget)) {
+            budget=256;result.stripValid=FindControlStrip(controllerOverlay,result.strip,0,budget,false);
+            if(!result.stripValid) {
+                budget=256;result.stripValid=FindControlStrip(controllerOverlay,result.strip,0,budget,true);
+            }
+        }
+        if(!result.stripValid) {
+            budget=2048;result.stripValid=FindControlStrip(manager,result.strip,0,budget,false);
+        }
         result.valid=true;result.tick=now;
     } __except(EXCEPTION_EXECUTE_HANDLER){result={};}
     return result;
@@ -887,12 +930,26 @@ void __cdecl Frame(const D2RL::PluginContext*,const D2RL::Overlay::Frame* frame,
         }
         const char* hint=GetTickCount64()<treeSaveFailureUntil.load()?"Auto-aim: save failed":
             (focused>0?(!skillSettings.CanToggle(focused)?"Auto-aim: DISABLED":skillSettings.Enabled(focused)?(settings.skillTreeToggle?"Auto-aim: ON | R3 to toggle":"Auto-aim: ON"):(settings.skillTreeToggle?"Auto-aim: OFF | R3 to toggle":"Auto-aim: OFF")):"Auto-aim: highlight a skill");
+        float textX{}, textY{}, font{};
         if(tree.stripValid) {
-            const float font=std::clamp(tree.strip.height*0.30f,12.0f,20.0f);
-            const D2RL::Overlay::TextRequest request{sizeof(request),0,frame->canvas,
-                {tree.strip.x+tree.strip.width*0.74f,tree.strip.y+(tree.strip.height-font)*0.5f},
-                {0.85f,0.77f,0.55f,1},font,0,hint,static_cast<unsigned>(std::strlen(hint)),0};
-            overlay->drawText(ctx,&request);
+            font=std::clamp(tree.strip.height*0.30f,12.0f,20.0f);
+            textX=std::clamp(tree.strip.x+tree.strip.width*0.74f,16.0f,std::max(16.0f,frame->screenWidth-280.0f));
+            textY=std::clamp(tree.strip.y+(tree.strip.height-font)*0.5f,8.0f,std::max(8.0f,frame->screenHeight-font-8.0f));
+        } else {
+            font=std::clamp(frame->screenHeight*0.018f,14.0f,20.0f);
+            textX=std::clamp(frame->screenWidth*0.68f,16.0f,std::max(16.0f,frame->screenWidth-280.0f));
+            textY=std::max(12.0f,frame->screenHeight*0.03f);
+        }
+        const D2RL::Overlay::TextRequest request{sizeof(request),0,frame->canvas,
+            {textX,textY},{0.85f,0.77f,0.55f,1},font,0,hint,static_cast<unsigned>(std::strlen(hint)),0};
+        const auto drawTextRes=overlay->drawText(ctx,&request);
+        static std::atomic<bool> loggedTreeDraw{false};
+        if(!loggedTreeDraw.exchange(true)) {
+            char message[256];
+            std::snprintf(message,sizeof(message),"[QOL/Aim] SkillTree UI: icons=%u stripValid=%u strip=(%.0f,%.0f,%.0fx%.0f) focused=%d drawTextRes=%u screen=%.0fx%.0f",
+                tree.count,tree.stripValid?1U:0U,tree.strip.x,tree.strip.y,tree.strip.width,tree.strip.height,focused,
+                static_cast<unsigned>(drawTextRes),frame->screenWidth,frame->screenHeight);
+            ctx->LogInfo(message);
         }
         return; // Hide gameplay reticles/debug while configuring the tree.
     }
@@ -1051,10 +1108,29 @@ bool AdmitContact(std::uintptr_t callRva) noexcept {
     std::uintptr_t destination{};std::memcpy(&destination,relay+6,8);
     return QolPortal::OwnsContactDestination(destination);
 }
-bool AdmitEnumeration() noexcept {
+bool AdmitEnumeration(char* diagOut = nullptr, std::size_t diagSize = 0) noexcept {
+    if(diagOut && diagSize) diagOut[0]='\0';
     std::array<unsigned char,sizeof(Native::UnitTestBytes)> actual{};
-    return ReadBytes(ctx->exeBase+Native::UnitTestRva,actual.data(),actual.size()) &&
-        Aim::SameEnumeration(actual,Native::UnitTestBytes) && AdmitContact(0x1922cd) && AdmitContact(0x192378);
+    if(!ReadBytes(ctx->exeBase+Native::UnitTestRva,actual.data(),actual.size())) {
+        if(diagOut && diagSize) std::snprintf(diagOut,diagSize,"rva=0x%llX unreadable",static_cast<unsigned long long>(Native::UnitTestRva));
+        return false;
+    }
+    if(!Aim::SameEnumeration(actual,Native::UnitTestBytes)) {
+        auto normalized=actual;
+        std::memcpy(normalized.data()+0x8de,Native::UnitTestBytes+0x8de,4);
+        std::memcpy(normalized.data()+0x989,Native::UnitTestBytes+0x989,4);
+        constexpr unsigned char strippedUnitTestPrefix[13]={0x45,0x33,0xC9,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90};
+        if(!QolCore::MatchProfilerStrippedBuffer(
+                Native::UnitTestRva,normalized.data(),Native::UnitTestBytes,sizeof(Native::UnitTestBytes),
+                0x23,strippedUnitTestPrefix,sizeof(strippedUnitTestPrefix),0x33,0x9A,0x233,0x287,diagOut,diagSize)) {
+            return false;
+        }
+    }
+    if(!AdmitContact(0x1922cd) || !AdmitContact(0x192378)) {
+        if(diagOut && diagSize) std::snprintf(diagOut,diagSize,"contact call admission failed");
+        return false;
+    }
+    return true;
 }
 
 bool Install() noexcept {
@@ -1062,20 +1138,64 @@ bool Install() noexcept {
     // until loader teardown; never mistake our partial prefix for a new owner,
     // overwrite it, or allocate another set on subsequent lifecycle events.
     if(installAttempted.exchange(true))return installed.load();
+    constexpr unsigned char strippedTargetCategoryPrefix[12] = {
+        0x33, 0xC9, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    constexpr unsigned char strippedLookupPrefix[12] = {
+        0x33, 0xD2, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
+    constexpr unsigned char strippedUnprojectPrefix[12] = {
+        0x33, 0xC9, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+    };
     for(const auto& site:Native::Sites) {
         if(site.rva==Native::UnitTestRva || site.rva==Native::CastRva) continue; // enumeration special admission; Cast optional below
-        if(!ctx->CheckExpectedBytes(site.rva,site.bytes,site.size)) {
-            char message[128]; std::snprintf(message,sizeof(message),"[QOL/Aim] Guard mismatch: %s at +0x%llX; aim module inert.",site.name,static_cast<unsigned long long>(site.rva));
+        if(site.rva==Native::TargetCategoryRva) {
+            char diff[256]{};
+            if(!QolCore::MatchProfilerStrippedBody(
+                    ctx->exeBase,site.rva,site.bytes,site.size,
+                    0x1B,strippedTargetCategoryPrefix,sizeof(strippedTargetCategoryPrefix),
+                    0x29,0x86,0x202,0x254,diff,sizeof(diff))) {
+                char message[384]{}; std::snprintf(message,sizeof(message),"[QOL/Aim] Guard mismatch: %s at +0x%llX (%s); aim module inert.",site.name,static_cast<unsigned long long>(site.rva),diff);
+                ctx->LogWarn(message); return false;
+            }
+        } else if(site.rva==Native::LookupRva) {
+            char diff[256]{};
+            if(!QolCore::MatchProfilerStrippedBody(
+                    ctx->exeBase,site.rva,site.bytes,site.size,
+                    0x34,strippedLookupPrefix,sizeof(strippedLookupPrefix),
+                    0x42,0xA5,0x493,0x4E6,diff,sizeof(diff))) {
+                char message[384]{}; std::snprintf(message,sizeof(message),"[QOL/Aim] Guard mismatch: %s at +0x%llX (%s); aim module inert.",site.name,static_cast<unsigned long long>(site.rva),diff);
+                ctx->LogWarn(message); return false;
+            }
+        } else if(!ctx->CheckExpectedBytes(site.rva,site.bytes,site.size)) {
+            char diff[256]{};
+            QolCore::FormatMismatchDiff(ctx->exeBase,site.rva,site.bytes,site.size,diff,sizeof(diff));
+            char message[384]{}; std::snprintf(message,sizeof(message),"[QOL/Aim] Guard mismatch: %s at +0x%llX (%s); aim module inert.",site.name,static_cast<unsigned long long>(site.rva),diff);
             ctx->LogWarn(message); return false;
         }
     }
-    if(!AdmitEnumeration()) {ctx->LogWarn("[QOL/Aim] UnitTestSelect changed beyond reviewed QOL contact relays; aim module inert."); return false;}
-    rendererAdmitted.store(ctx->CheckExpectedBytes(Native::RendererRva,Native::RendererBytes,sizeof(Native::RendererBytes)) &&
-        ctx->CheckExpectedBytes(Native::UnprojectRva,Native::UnprojectBytes,sizeof(Native::UnprojectBytes)) &&
-        ctx->CheckExpectedBytes(Native::PickWitnessRva,Native::PickWitnessBytes,sizeof(Native::PickWitnessBytes)));
+    char enumDiff[256]{};
+    if(!AdmitEnumeration(enumDiff,sizeof(enumDiff))) {
+        char message[384]{}; std::snprintf(message,sizeof(message),"[QOL/Aim] UnitTestSelect changed beyond reviewed QOL contact relays (%s); aim module inert.",enumDiff);
+        ctx->LogWarn(message); return false;
+    }
+    char unprojDiff[256]{};
+    const bool rendererOk=ctx->CheckExpectedBytes(Native::RendererRva,Native::RendererBytes,sizeof(Native::RendererBytes));
+    const bool unprojectOk=QolCore::MatchProfilerStrippedBody(
+        ctx->exeBase,Native::UnprojectRva,Native::UnprojectBytes,sizeof(Native::UnprojectBytes),
+        0x3C,strippedUnprojectPrefix,sizeof(strippedUnprojectPrefix),0x4A,0xA7,0x1FC,0x24E,unprojDiff,sizeof(unprojDiff));
+    const bool pickOk=ctx->CheckExpectedBytes(Native::PickWitnessRva,Native::PickWitnessBytes,sizeof(Native::PickWitnessBytes));
+    rendererAdmitted.store(rendererOk && unprojectOk && pickOk);
+    if(!rendererAdmitted.load()) {
+        char message[384]{};
+        std::snprintf(message,sizeof(message),"[QOL/Aim] Renderer guard mismatch (renderer=%u, unproject=%u[%s], pick=%u); reticle disabled.",
+            rendererOk?1U:0U,unprojectOk?1U:0U,unprojDiff,pickOk?1U:0U);
+        ctx->LogWarn(message);
+    }
     clipCorrectionAdmitted.store(ctx->CheckExpectedBytes(Native::DrawListRva,Native::DrawListBytes,sizeof(Native::DrawListBytes)) &&
         ctx->CheckExpectedBytes(Native::PushClipRva,Native::PushClipBytes,sizeof(Native::PushClipBytes)) &&
         ctx->CheckExpectedBytes(Native::PopClipRva,Native::PopClipBytes,sizeof(Native::PopClipBytes)));
+    uiModeAdmitted.store(ctx->CheckExpectedBytes(0xce500,QolMaterials::Signatures::UiMode,sizeof(QolMaterials::Signatures::UiMode)));
     // The stable QOL hooks own action handlers and ScoreUnit. The aim module owns
     // different entry points and never accepts somebody else's patched prefix.
     if(!ctx->InstallInlineHook(Native::LookupRva,Native::LookupBytes,15,&Lookup,&originalLookup) ||
@@ -1142,9 +1262,8 @@ bool QolAim::Initialize(const D2RL::PluginContext* context,bool qolEnabled) noex
             motionSettings.snapping,motionSettings.snapRadius,motionSettings.switchAdvantage,motionSettings.overlay,motionSettings.debugOverlay,motionSettings.projectionHz,motionSettings.overlaySmoothingMs);
         ctx->LogInfo(featureMessage);
     }
-    constexpr unsigned char hash[]={0x2a,0x86,0x8d,0x01,0x3d,0x2e,0x08,0x30,0xbd,0x2d,0x9e,0x04,0xb9,0x18,0xb1,0x9e,0x46,0xa7,0x3c,0xf7,0x26,0xc8,0x33,0xe7,0x0d,0x08,0x9b,0x94,0x8f,0xde,0xb5,0xa2};
     const auto core=GetModuleHandleW(L"D2RCore.dll");
-    if(!QolCore::VerifyFileHash(core,hash)) {ctx->LogWarn("[QOL/Aim] Unreviewed core; refusing aim module."); return false;}
+    if(!QolCore::VerifyFileHash(core,QolNativeProfile::CoreHash)) {ctx->LogWarn("[QOL/Aim] Unreviewed core; refusing aim module."); return false;}
     constexpr unsigned char skillRecordBytes[]={0x48,0x8b,0x83,0x68,0x06,0x00,0x00,0x48,0x85,0xc0,0x0f,0x84,0xc1,0x00,0x00,0x00,0x8b,0x18};
     treeAdmitted=ctx->CheckExpectedBytes(0x846020,QolFilterFocus::FocusGetter,sizeof(QolFilterFocus::FocusGetter)) &&
         ctx->CheckExpectedBytes(0x14c6d62,skillRecordBytes,sizeof(skillRecordBytes));
@@ -1244,6 +1363,7 @@ void QolAim::Shutdown() noexcept {
     QolSkillDiscovery::Stop();
     ready.store(false);
     enabled.store(false); manualAim.store(false); installed.store(false); inSession.store(false); castObserverInstalled.store(false);
+    uiModeAdmitted.store(false);
     // SDK removes owned callbacks/hooks. Keep context and original pointers
     // valid until that removal completes; every remaining wrapper passes through.
 }

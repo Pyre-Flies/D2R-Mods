@@ -46,10 +46,10 @@ bool TomeGuard(const D2RL::PluginContext* ctx) noexcept {
         using namespace QolIdentifyStatProfile;
         return core && QolCore::VerifyFileHash(reinterpret_cast<HMODULE>(core),QolNativeProfile::CoreHash) &&
             ctx->CheckExpectedBytes(0x3719e0,QolVendorTomeProfile::Maximum,sizeof(QolVendorTomeProfile::Maximum)) &&
-            ctx->CheckExpectedBytes(0x2f5020,Entry,sizeof(Entry)) &&
+            QolIdentifyStatProfile::EntryMatches(ctx->exeBase) &&
             QolCoexistence::ItemQuantitySlot(ctx->exeBase,core) &&
-            QolBeltCompat::Match(core+0x831de0,Wrapper,sizeof(Wrapper)) &&
-            QolBeltCompat::Match(core+0x3d8bd0,Body,sizeof(Body));
+            QolBeltCompat::Match(core+0xA2A120,Wrapper,sizeof(Wrapper)) &&
+            QolBeltCompat::Match(core+0x4BD380,Body,sizeof(Body));
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
 bool TomeQuantity(const D2RL::PluginContext* ctx,const D2RL::Items::ItemInfo& expected,int32_t& quantity,int32_t& maximum) noexcept {

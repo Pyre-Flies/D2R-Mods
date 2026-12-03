@@ -1,6 +1,6 @@
 # Map Assistance
 
-**1.3.1+rev.1 · by PyreFly · Windows x64 / D2RLoader plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0-beta / plugin ABI 5**
 
 Hover a normal Keys stack outside town for map-reading tips for the current
 area. Guidance is static and does not reveal unexplored rooms or the map seed.

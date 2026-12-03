@@ -1,6 +1,6 @@
 # Pyre Stash Search (`pyre-stashsearch`)
 
-**Version:** `1.3.1+rev.7`
+**Version:** `1.4.0+rev.0`
 
 Instant cross-page stash search, boolean stat filtering, active-page item highlighting, and an expandable Side Tab Flyout with custom tab names for `D2RLoader`.
 

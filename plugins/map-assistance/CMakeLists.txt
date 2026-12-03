@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.29)
-project(map-assistance VERSION 1.3.1 LANGUAGES CXX RC)
+project(map-assistance VERSION 1.4.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

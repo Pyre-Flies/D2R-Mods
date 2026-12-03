@@ -59,18 +59,21 @@ bool Guard() noexcept {
         for(const auto& s:QolNativeIdentifyProfile::Game)
             if(!Bytes(context->exeBase,s.rva,s.bytes,s.size,"game"))return false;
         using namespace QolIdentifyStatProfile;
-        return Bytes(context->exeBase,0x2f5020,Entry,sizeof(Entry),"game") &&
+        return QolIdentifyStatProfile::EntryMatches(context->exeBase) &&
             QolCoexistence::ItemQuantitySlot(context->exeBase,core) &&
-            Bytes(core,0x831de0,Wrapper,sizeof(Wrapper),"core") &&
-            Bytes(core,0x3d8bd0,Body,sizeof(Body),"core") &&
-            Slot(core,0x70e9c8,context->exeBase+0x2c7540,"core") &&
-            Slot(core,0x70e968,context->exeBase+0x2c49f0,"core");
+            Bytes(core,0xA2A120,Wrapper,sizeof(Wrapper),"core") &&
+            Bytes(core,0x4BD380,Body,sizeof(Body),"core") &&
+            Slot(core,0x8E36F8,context->exeBase+0x2c7540,"core") &&
+            Slot(core,0x8E3698,context->exeBase+0x2c49f0,"core");
     } __except(EXCEPTION_EXECUTE_HANDLER) {if(context)context->LogWarn("[QOL/IdentifyNative] refused=guard-read-fault.");return false;}
 }
 bool RemoteGuard() noexcept {
     __try {
-        for(const auto& site:QolClientIdentify::Profile::Sites)
-            if(!Bytes(context->exeBase,site.rva,site.bytes,site.size,"game"))return false;
+        for(const auto& site:QolClientIdentify::Profile::Sites) {
+            if(site.rva==0xed1e0) {
+                if(!QolClientIdentify::Profile::MatchesRequest(context->exeBase,core))return false;
+            } else if(!Bytes(context->exeBase,site.rva,site.bytes,site.size,"game"))return false;
+        }
         using namespace QolBelt::Signatures;
         return Bytes(context->exeBase,0x8b2d0,LocalContext,sizeof(LocalContext),"game") &&
             Bytes(context->exeBase,0x9a5d0,QolVendor::ClientUnitBytes,sizeof(QolVendor::ClientUnitBytes),"game") &&
@@ -314,10 +317,13 @@ void TickUnsafe() noexcept {
         auto sourceGrid=ResolveGrid(work.tome.container);
         if(!grid || !sourceGrid){Finish("[QOL/IdentifyNative] Required inventory/Personal Stash grid unavailable or tab changed; no retry.");return;}
         auto vt=*reinterpret_cast<uintptr_t*>(grid);
+        uintptr_t activateTarget{};
+        const auto activateExpected=core?reinterpret_cast<uintptr_t>(GetProcAddress(reinterpret_cast<HMODULE>(core),"ActivateInventoryGridWidget")):0;
+        const bool activateOk=QolCore::FollowMahoSlot(*reinterpret_cast<const uintptr_t*>(vt+0x100),activateTarget) &&
+            activateTarget==(activateExpected?activateExpected:(core+0xA08C10));
         if(!Slot(context->exeBase,vt-context->exeBase+0x118,context->exeBase+0x2aa7e0,"game") ||
            !Slot(context->exeBase,vt-context->exeBase+0xc8,context->exeBase+0x2c49f0,"game") ||
-           !Slot(context->exeBase,vt-context->exeBase+0x100,context->exeBase+0x3e2b274,"game") ||
-           !Slot(context->exeBase,0x3e2a7d8,core+0x8150a0,"game")) {
+           !activateOk) {
             Finish("[QOL/IdentifyNative] Inventory action route changed; no retry.");return;
         }
         auto owner=At<void*(__fastcall*)(void*)>(0x2a7810)(grid);

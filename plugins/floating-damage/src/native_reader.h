@@ -131,13 +131,20 @@ inline PoisonState ReadPoisonState(std::uintptr_t unit) noexcept {
 inline bool ReadGameFrame(std::uintptr_t game,std::uint32_t& frame) noexcept {
     return Field(game+0x170,frame) && frame<0x1000000U;
 }
+inline constexpr std::uintptr_t PoisonExpirationRva=0x2f7ab0;
+inline constexpr unsigned char PoisonExpirationBytes[]={0x48,0x85,0xc9,0x74,0x14,0x85,0xd2,0x7e,0x04,0x83,0x49,0x1c,0x02,
+    0x66,0x0f,0x6e,0xc2,0x0f,0x5b,0xc0,0xf3,0x0f,0x11,0x41,0x24,0xc3};
+inline constexpr std::uintptr_t PoisonFrameRva=0x451a25;
+inline constexpr unsigned char PoisonFrameBytes[]={0x44,0x03,0xb7,0x70,0x01,0x00,0x00};
+inline constexpr std::uintptr_t PoisonGameTickFrameRva=0x406573;
+inline constexpr unsigned char PoisonGameTickFrameBytes[]={0xff,0x81,0x70,0x01,0x00,0x00,0x48,0x8b,0xf9};
 inline bool PoisonLayoutMatches(std::uintptr_t base) noexcept {
-    constexpr unsigned char expiration[]={0x48,0x85,0xc9,0x74,0x14,0x85,0xd2,0x7e,0x04,0x83,0x49,0x1c,0x02,
-        0x66,0x0f,0x6e,0xc2,0x0f,0x5b,0xc0,0xf3,0x0f,0x11,0x41,0x24,0xc3};
-    constexpr unsigned char frame[]={0x44,0x03,0xb7,0x70,0x01,0x00,0x00};
-    std::array<unsigned char,sizeof(expiration)> actual{};std::array<unsigned char,sizeof(frame)> clock{};
-    return Bytes(base+0x2f7ab0,actual.data(),actual.size()) && std::memcmp(actual.data(),expiration,actual.size())==0 &&
-        Bytes(base+0x451a25,clock.data(),clock.size()) && std::memcmp(clock.data(),frame,clock.size())==0;
+    std::array<unsigned char,sizeof(PoisonExpirationBytes)> actual{};
+    std::array<unsigned char,sizeof(PoisonFrameBytes)> clock{};
+    return Bytes(base+PoisonExpirationRva,actual.data(),actual.size()) &&
+        std::memcmp(actual.data(),PoisonExpirationBytes,actual.size())==0 &&
+        Bytes(base+PoisonFrameRva,clock.data(),clock.size()) &&
+        std::memcmp(clock.data(),PoisonFrameBytes,clock.size())==0;
 }
 inline PoisonStamp ReadPoison(std::uintptr_t unit,const Stats& stats,std::uint32_t frame,bool frameValid) noexcept {
     PoisonStamp result{};if(!frameValid) return result;

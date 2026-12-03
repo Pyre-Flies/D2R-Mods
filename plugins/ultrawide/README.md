@@ -1,6 +1,6 @@
 # Ultrawide
 
-**1.3.5+rev.3 · by PyreFly · Windows x64 / D2RLoader 1.3.1 / plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0-beta / plugin ABI 5**
 
 Unlocks full-viewport ultrawide (21:9 and 32:9) gameplay in Diablo II: Resurrected while keeping menus framed cleanly:
 
@@ -66,6 +66,6 @@ scale_friendly_ai_range = false
 
 ## Compatibility and validation
 
-- Requires the supported `D2R.exe` and `D2RCore.dll` (`1.3.1`, ABI 4) native profile documented in [NATIVE-CONTRACT.md](NATIVE-CONTRACT.md). On unsupported builds, the plugin logs a warning and remains inert.
+- Requires the supported `D2R.exe` and `D2RCore.dll` (`1.4.0-beta`, ABI 5) native profile documented in [NATIVE-CONTRACT.md](NATIVE-CONTRACT.md). On unsupported builds, the plugin logs a warning and remains inert.
 - Five automated CTest suites verify the DLL manifest, embedded config, exports, TOML parser/clamping, assembly gates (`UltrawideMenuEntry`, `UltrawideMouseEntry`, `UltrawideRoomDiffEntry`), 2-hop room reconciliation, AI patch encoding, 22x22 arena relocation/unwind registration, cross-mod/Vanilla shader path resolution, and GroundSupply room extension.
 - Monster pop-in and AI perception adjustments run on the local `D2Game` server (offline singleplayer / local host).

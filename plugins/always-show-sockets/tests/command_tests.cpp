@@ -348,6 +348,35 @@ int main() {
     Check(Command(nullptr,&command,nullptr)==D2RL::ConsoleCommandResult::Handled && !enabled.load(),"console shares toggle handler");
     command.args=nullptr;command.argsLength=1;
     Check(Command(nullptr,&command,nullptr)==D2RL::ConsoleCommandResult::Failed,"malformed borrowed arguments refused");
+    {
+        static unsigned sdkReplies{};
+        static std::string lastSdkReply{};
+        const auto mockReply=[](const D2RL::PluginContext*,const char* text) noexcept -> D2RL::ChatCommands::Result {
+            ++sdkReplies;
+            lastSdkReply=text?text:"";
+            return D2RL::ChatCommands::Result::Success;
+        };
+        const D2RL::ChatCommandService mockChat{
+            .serviceSize=D2RL::ChatCommandServiceSize,
+            .serviceVersion=D2RL::ChatCommandService::AbiVersion,
+            .registerCommand=nullptr,
+            .unregisterCommand=nullptr,
+            .reply=mockReply,
+        };
+        chatService=&mockChat;
+        SdkChatCommand(&context,"ALWAYS",nullptr);
+        Check(sdkReplies==1 && enabled.load() && alwaysVisible.load() && lastSdkReply.find("always (styled)")!=std::string::npos,
+            "SDK chat command handles uppercase arguments and sends reply to chat");
+        SdkChatCommand(&context,"status",nullptr);
+        Check(sdkReplies==2 && lastSdkReply.find("Sockets: always (styled)")!=std::string::npos,
+            "SDK chat status command sends reply to chat");
+        SdkChatCommand(&context,"help",nullptr);
+        Check(sdkReplies==3 && lastSdkReply.find("Usage: /sockets")!=std::string::npos,
+            "SDK chat invalid command emits usage reply to chat");
+        Check(Command(nullptr,&command,nullptr)==D2RL::ConsoleCommandResult::Failed && sdkReplies==3,
+            "console command after SDK chat command does not trigger chat reply");
+        chatService=nullptr;
+    }
     D2RLoaderUnloadPlugin();ctx=nullptr;
     std::puts("Native chat registration/retained dispatch, lift rendering, console controls and unsupported refusal passed.");
 }

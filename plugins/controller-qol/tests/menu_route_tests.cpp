@@ -140,15 +140,21 @@ int main() {
           !Probe::RecoverFilterTabFocus(~0u,1,true) && !Probe::RecoverFilterTabFocus(0,2,true),"unchanged, healthy and unknown transitions preserved");
     using namespace QolMenuRoute;
     constexpr uintptr_t game=0x140000000,core=0xc0de5000000;
-    unsigned char thunk[6]={0xff,0x25};
-    const int32_t delta=static_cast<int32_t>(Import-Thunk-6);
-    std::memcpy(thunk+2,&delta,4);
-    Check(ValidLinks(game,core,game+Thunk,thunk,core+Dispatcher,game+0x27e620),"qualified route chain");
-    Check(!ValidLinks(game,core,game+Thunk+1,thunk,core+Dispatcher,game+0x27e620),"foreign slot rejected");
-    Check(!ValidLinks(game,core,game+Thunk,thunk,core+Dispatcher+1,game+0x27e620),"foreign dispatcher rejected");
-    Check(!ValidLinks(game,core,game+Thunk,thunk,core+Dispatcher,game+0x27df80),"wrong forwarding ABI/path rejected");
-    thunk[2]^=1;
-    Check(!ValidLinks(game,core,game+Thunk,thunk,core+Dispatcher,game+0x27e620),"changed thunk rejected");
+    struct FakeMaho { uintptr_t importTarget; unsigned char thunk[6]; } fake{};
+    fake.importTarget=core+Dispatcher;
+    const auto slotAddr=reinterpret_cast<uintptr_t>(&fake.importTarget);
+    const auto thunkAddr=reinterpret_cast<uintptr_t>(fake.thunk);
+    fake.thunk[0]=0xff;fake.thunk[1]=0x25;
+    const int32_t delta=static_cast<int32_t>(slotAddr-(thunkAddr+6));
+    std::memcpy(fake.thunk+2,&delta,4);
+    Check(ValidLinks(game,core,thunkAddr,game+0x27e620),"qualified route chain");
+    Check(!ValidLinks(game,core,0,game+0x27e620),"null slot rejected");
+    fake.importTarget=core+Dispatcher+1;
+    Check(!ValidLinks(game,core,thunkAddr,game+0x27e620),"foreign dispatcher rejected");
+    fake.importTarget=core+Dispatcher;
+    Check(!ValidLinks(game,core,thunkAddr,game+0x27df80),"wrong forwarding ABI/path rejected");
+    fake.thunk[1]^=1;
+    Check(!ValidLinks(game,core,thunkAddr,game+0x27e620),"changed thunk rejected");
     // Model native versus loader-owned menu navigation. Both must receive the
     // translated trigger exactly once; bumpers must never reach either route.
     for(bool registered : {false,true}) {

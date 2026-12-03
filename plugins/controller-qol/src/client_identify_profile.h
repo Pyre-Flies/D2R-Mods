@@ -1,4 +1,5 @@
 #pragma once
+#include "core_compatibility.h"
 #include <cstddef>
 #include <cstdint>
 namespace QolClientIdentify::Profile {
@@ -108,4 +109,10 @@ inline constexpr unsigned char Caller[]={
     0xe2,0xff,
 };
 inline constexpr Site Sites[]={{0xed1e0,Request,sizeof(Request)},{0x308e80,UseFlag,sizeof(UseFlag)},{0x34a110,Position,sizeof(Position)},{0x1e3300,Ready,sizeof(Ready)},{0x1c6ac0,MarkTarget,sizeof(MarkTarget)},{0x2c760c,Caller,sizeof(Caller)}};
+inline bool MatchesRequest(uintptr_t game, uintptr_t core) noexcept {
+    constexpr size_t callOffsets[] = {0xea};
+    constexpr const char* exportNames[] = {"SendClientGameplayPacket"};
+    return QolCore::MatchRelocatedCalls(
+        game, 0xed1e0, Request, sizeof(Request), callOffsets, 1, core, exportNames);
+}
 }

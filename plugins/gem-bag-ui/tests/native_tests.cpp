@@ -96,9 +96,9 @@ ItemService items{.serviceSize=ItemServiceSize,.serviceVersion=ItemService::AbiV
     },
     .capabilities=Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::SharedStashWrite)};
 void Run() {
-    auto image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x840000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));Check(image!=nullptr,"owned Core witness allocation");
-    std::memcpy(image+0x831ed0,Profile::SetList,sizeof(Profile::SetList));
-    std::memcpy(image+0x3d95c0,Profile::SetListInner,sizeof(Profile::SetListInner));
+    auto image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0xB00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));Check(image!=nullptr,"owned Core witness allocation");
+    std::memcpy(image+0xA2A210,Profile::SetList,sizeof(Profile::SetList));
+    std::memcpy(image+0x4BED30,Profile::SetListInner,sizeof(Profile::SetListInner));
     Native::Testing::Configure(reinterpret_cast<uintptr_t>(image),Setter,Publisher);
     const PluginApi api{.apiSize=PluginApiSize,.queryService=Query};
     const PluginContext context{.contextSize=sizeof(PluginContext),.abiVersion=D2RL_PLUGIN_ABI_VERSION,.api=&api};

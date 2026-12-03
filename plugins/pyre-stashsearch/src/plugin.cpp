@@ -27,6 +27,7 @@ std::wstring             g_TabLabelPersonal  = L"Personal";
 std::wstring             g_TabLabelGems      = L"Gems";
 std::wstring             g_TabLabelMaterials = L"Materials";
 std::wstring             g_TabLabelRunes     = L"Runes";
+std::wstring             g_TitleLabelStash   = L"STASH";
 std::wstring             g_ImeCompositionText;               // 0x1b0b0..0x1b0c8
 std::atomic<bool>        g_MatchesDirty{ true };             // 0x1b0d0
 std::atomic<uint64_t>    g_QueryGeneration{ 1 };             // 0x1b0d8
@@ -121,6 +122,7 @@ const D2RL::SharedEventService*     g_SharedEventService            = nullptr;
 D2RL::SharedEvents::ListenerHandle  g_UiMessageHandle               = D2RL::SharedEvents::InvalidHandle;
 std::atomic<bool>                   g_HoverWasSuppressed{ false };
 std::atomic<bool>                   g_LoggedFirstStashFrame{ false };
+std::atomic<bool>                   g_LoggedNativeControllerPoll{ false };
 
 XInputGetStateFn            g_FnXInputGetState              = nullptr;
 bool                        g_XInputResolved                = false;
@@ -288,6 +290,7 @@ void ResetSearchState() {
 	g_TabLabelGems        = L"Gems";
 	g_TabLabelMaterials   = L"Materials";
 	g_TabLabelRunes       = L"Runes";
+	g_TitleLabelStash     = L"STASH";
 	g_PlaceholderResolved = false;
 	g_ImeCompositionText.clear();
 	g_ImeCursorStart    = 0;
@@ -324,6 +327,7 @@ void ResetSearchState() {
 	g_XInputPollCache               = XInputPollCache{};
 	g_PrevControllerADown           = false;
 	g_HoverWasSuppressed.store(false, std::memory_order_release);
+	g_LoggedNativeControllerPoll.store(false, std::memory_order_release);
 	ResetControllerFlyoutCursorState(g_ControllerFlyoutCursor);
 	g_ControllerLastStickStepTickMs = 0;
 	g_ControllerLastStickDir        = 0;
@@ -2492,8 +2496,7 @@ auto SwitchSharedStashSubpage(uintptr_t bankPanel, uint64_t pageIndex, bool* out
 		g_Native.fnBankPanelIsPrevSeason == 0 ||
 		g_Native.fnBankPanelGetSelectedTab == 0 ||
 		g_Native.fnBankPanelGetSelectedRecord == 0 ||
-		g_Native.fnBankPanelUpdateActiveView == 0 ||
-		g_Native.ptrActiveSharedStashUnitId == nullptr) {
+		g_Native.fnBankPanelUpdateActiveView == 0) {
 		return false;
 	}
 
@@ -2513,7 +2516,8 @@ auto SwitchSharedStashSubpage(uintptr_t bankPanel, uint64_t pageIndex, bool* out
 	uint8_t  selTab      = 0;
 	if (!SafeReadU64(subpageSlot, &prevSubpage) ||
 		prevSubpage >= pageCount ||
-		!SafeReadU32(g_Native.ptrActiveSharedStashUnitId, &prevUnitId) ||
+		(g_Native.ptrActiveSharedStashUnitId != nullptr &&
+			!SafeReadU32(g_Native.ptrActiveSharedStashUnitId, &prevUnitId)) ||
 		!SafeCall_BoolFromPtr(g_Native.fnBankPanelGetSelectedTab, bankPanel, &selTab)) {
 		return false;
 	}
@@ -2531,7 +2535,7 @@ auto SwitchSharedStashSubpage(uintptr_t bankPanel, uint64_t pageIndex, bool* out
 		playerUnit != 0) {
 		uint32_t newSharedUid = 0xFFFFFFFEu;
 		bool     recordOk     = true;
-		if (selTab == 1) {
+		if (selTab == 1 && g_Native.ptrActiveSharedStashUnitId != nullptr) {
 			uint64_t recordPtr = 0;
 			recordOk           = SafeCall_U64FromPtr(g_Native.fnBankPanelGetSelectedRecord, bankPanel, &recordPtr);
 			if (recordOk && recordPtr != 0) {
@@ -2539,7 +2543,8 @@ auto SwitchSharedStashSubpage(uintptr_t bankPanel, uint64_t pageIndex, bool* out
 			}
 		}
 		if (recordOk &&
-			SafeWriteU32(g_Native.ptrActiveSharedStashUnitId, newSharedUid) &&
+			(g_Native.ptrActiveSharedStashUnitId == nullptr ||
+				SafeWriteU32(g_Native.ptrActiveSharedStashUnitId, newSharedUid)) &&
 			SafeCall_VoidFromPtrPtr(g_Native.fnBankPanelUpdateActiveView, bankPanel, playerUnit)) {
 			if (outDidSwitch != nullptr) {
 				*outDidSwitch = true;
@@ -2549,7 +2554,9 @@ auto SwitchSharedStashSubpage(uintptr_t bankPanel, uint64_t pageIndex, bool* out
 	}
 
 	SafeWriteU64(subpageSlot, prevSubpage);
-	SafeWriteU32(g_Native.ptrActiveSharedStashUnitId, prevUnitId);
+	if (g_Native.ptrActiveSharedStashUnitId != nullptr) {
+		SafeWriteU32(g_Native.ptrActiveSharedStashUnitId, prevUnitId);
+	}
 	return false;
 }
 
@@ -2890,13 +2897,21 @@ void InvalidateMatchesOnActiveStashChange(uintptr_t bankPanel) {
 			return;
 		}
 	} else {
-		if (g_Native.ptrActiveSharedStashUnitId == nullptr) {
-			return;
-		}
 		uint32_t sharedUnitId = 0;
-		if (!SafeReadU32(g_Native.ptrActiveSharedStashUnitId, &sharedUnitId) ||
-			sharedUnitId == 0 ||
-			sharedUnitId == 0xFFFFFFFEu) {
+		if (g_Native.fnBankPanelGetSelectedRecord != 0) {
+			uint64_t recordPtr = 0;
+			if (SafeCall_U64FromPtr(g_Native.fnBankPanelGetSelectedRecord, bankPanel, &recordPtr) &&
+				recordPtr != 0) {
+				(void)SafeReadU32(reinterpret_cast<const uint32_t*>(recordPtr), &sharedUnitId);
+			}
+		}
+		if ((sharedUnitId == 0 || sharedUnitId == 0xFFFFFFFEu) &&
+			g_Native.ptrActiveSharedStashUnitId != nullptr) {
+			if (!SafeReadU32(g_Native.ptrActiveSharedStashUnitId, &sharedUnitId)) {
+				sharedUnitId = 0;
+			}
+		}
+		if (sharedUnitId == 0 || sharedUnitId == 0xFFFFFFFEu) {
 			return;
 		}
 		uintptr_t sharedUnit = 0;
@@ -3354,6 +3369,7 @@ auto ComputeSearchBarLayout(
 	std::wstring_view                                      gemsLbl,
 	std::wstring_view                                      materialsLbl,
 	std::wstring_view                                      runesLbl,
+	std::wstring_view                                      stashTitleLbl,
 	std::wstring_view                                      customPersonalName,
 	const std::vector<std::pair<uint64_t, std::wstring>>&  customSharedNames,
 	bool                                                   isRenamingTab,
@@ -3364,11 +3380,22 @@ auto ComputeSearchBarLayout(
 	if (bankPanel == 0) {
 		return layout;
 	}
-	uintptr_t anchor = 0;
-	uintptr_t tabBar = 0;
+	uintptr_t anchor         = 0;
+	uintptr_t tabBar         = 0;
+	uintptr_t titleWidget    = 0;
+	uintptr_t closeBtn       = 0;
+	uintptr_t bgWidget       = 0;
+	uintptr_t clickCatcher   = 0;
+	uintptr_t stashNavWidget = 0;
 	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "StashSearchAnchor", &anchor);
 	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "BankTabs", &tabBar);
-	const uintptr_t scaleSource = (anchor != 0) ? anchor : tabBar;
+	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "title", &titleWidget);
+	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "close", &closeBtn);
+	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "background", &bgWidget);
+	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "click_catcher", &clickCatcher);
+	SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "StashNavigation", &stashNavWidget);
+
+	const uintptr_t scaleSource = (tabBar != 0) ? tabBar : ((anchor != 0) ? anchor : titleWidget);
 	if (scaleSource == 0) {
 		return layout;
 	}
@@ -3378,56 +3405,12 @@ auto ComputeSearchBarLayout(
 		return layout;
 	}
 
-	int32_t screenPos[2]{};
-	int32_t widgetRect[4]{};
-	bool    hasValidAnchor = false;
-	if (anchor != 0 &&
-		SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, anchor, screenPos) &&
-		SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, anchor, widgetRect) &&
-		widgetRect[2] > 0 && widgetRect[3] > 0) {
-		hasValidAnchor = true;
-	}
-
-	// Align search bar to the exact top and bottom of the "Runes" tab in "BankTabs"
-	// (x = BankTabs.x + 990, y = BankTabs.y + 2, width = 584, height = 56 in 4K layout coordinates).
-	// If "StashSearchAnchor" is not present in the mod's bankexpansionlayouthd.json, fall back directly to "BankTabs".
 	int32_t tabScreenPos[2]{};
-	if (tabBar != 0 &&
-		SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, tabBar, tabScreenPos)) {
-		int offsetY = 0;
-		int offsetX = 0;
-		if (ScalePositiveCoord(2, totalScale, &offsetY) &&
-			ScalePositiveCoord(990, totalScale, &offsetX)) {
-			if (!hasValidAnchor || screenPos[1] > tabScreenPos[1] + 50) {
-				screenPos[0] = tabScreenPos[0] + offsetX;
-			}
-			screenPos[1]   = tabScreenPos[1] + offsetY;
-			widgetRect[2]  = 584;
-			widgetRect[3]  = 56;
-			hasValidAnchor = true;
-		}
-	}
-	if (!hasValidAnchor) {
+	int32_t tabRect[4]{};
+	if (tabBar == 0 || !SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, tabBar, tabScreenPos)) {
 		return layout;
 	}
-
-	int boxW = 0;
-	int boxH = 0;
-	if (!ScalePositiveCoord(widgetRect[2], totalScale, &boxW) ||
-		!ScalePositiveCoord(widgetRect[3], totalScale, &boxH)) {
-		return layout;
-	}
-
-	const int     boxX    = screenPos[0];
-	const int     boxY    = screenPos[1];
-	const int64_t boxEndX = static_cast<int64_t>(boxX) + static_cast<int64_t>(boxW);
-	const int64_t boxEndY = static_cast<int64_t>(boxY) + static_cast<int64_t>(boxH);
-	if (boxEndX < -2147483648LL || boxEndX > 2147483647LL ||
-		boxEndY < -2147483648LL || boxEndY > 2147483647LL ||
-		static_cast<int>(boxEndX) <= boxX ||
-		static_cast<int>(boxEndY) <= boxY) {
-		return layout;
-	}
+	(void)SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, tabBar, tabRect);
 
 	const HWND gameHwnd = FindGameWindow();
 	RECT       clientRc{};
@@ -3439,29 +3422,132 @@ auto ComputeSearchBarLayout(
 	const int clientW = clientRc.right;
 	const int clientH = clientRc.bottom;
 
-	if (boxX < 0 || boxY < 0 || boxW <= 0 || boxH <= 0 ||
-		static_cast<int>(boxEndX) > clientW ||
-		static_cast<int>(boxEndY) > clientH) {
-		return layout;
-	}
+	const auto scaled = [&](int v) noexcept -> int {
+		return ScaleBorderThickness(v, totalScale);
+	};
 
-	const int minBoxW  = ScaleBorderThickness(280, totalScale);
-	const int textPadX = ScaleBorderThickness(18, totalScale);
-	const int btnW     = boxH;
-	if (boxW < minBoxW || boxW - btnW - textPadX * 2 <= 0) {
-		return layout;
-	}
-
-	bool      stashNavInHeader = false;
-	uintptr_t stashNavWidget   = 0;
-	int32_t   stashNavPos[2]{};
-	if (anchor == 0 &&
-		SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "StashNavigation", &stashNavWidget) &&
-		stashNavWidget != 0 &&
+	bool    stashNavInHeader = false;
+	int32_t stashNavPos[2]{};
+	if (stashNavWidget != 0 &&
 		SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, stashNavWidget, stashNavPos)) {
-		stashNavInHeader = std::abs(stashNavPos[1] - screenPos[1]) <= ScaleBorderThickness(80, totalScale);
+		stashNavInHeader = std::abs(stashNavPos[1] - tabScreenPos[1]) <= scaled(80);
 	}
-	const bool isControllerLayout = stashNavInHeader || (anchor == 0 && SafeIsControllerMode());
+	const bool isControllerLayout = SafeIsControllerMode() || stashNavInHeader;
+
+	int32_t bgPos[2]{};
+	int32_t bgRect[4]{};
+	const bool hasBgPos  = (bgWidget != 0) && SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, bgWidget, bgPos);
+	const bool hasBgRect = (bgWidget != 0) && SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, bgWidget, bgRect);
+
+	int32_t ccPos[2]{};
+	int32_t ccRect[4]{};
+	const bool hasCcPos  = (clickCatcher != 0) && SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, clickCatcher, ccPos);
+	const bool hasCcRect = (clickCatcher != 0) && SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, clickCatcher, ccRect);
+
+	int32_t closePos[2]{};
+	int32_t closeRect[4]{};
+	const bool hasClosePos  = (closeBtn != 0) && SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, closeBtn, closePos);
+	const bool hasCloseRect = (closeBtn != 0) && SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, closeBtn, closeRect);
+
+	int32_t titlePos[2]{};
+	int32_t titleRect[4]{};
+	const bool hasTitlePos  = (titleWidget != 0) && SafeCall_WidgetGetScreenPos(g_Native.fnWidgetGetScreenPos, titleWidget, titlePos);
+	const bool hasTitleRect = (titleWidget != 0) && SafeCall_WidgetGetRect(g_Native.fnWidgetGetSize, titleWidget, titleRect);
+
+	int panelLeft = tabScreenPos[0] - scaled(82);
+	if (hasBgPos && hasBgRect && bgRect[2] > 0) {
+		panelLeft = bgPos[0];
+	} else if (hasCcPos && hasCcRect && ccRect[2] > 0) {
+		panelLeft = ccPos[0];
+	}
+
+	int panelOuterRight  = 0;
+	int headerRightLimit = 0;
+	if (!isControllerLayout && hasClosePos && closePos[0] > tabScreenPos[0]) {
+		const int closeW = (hasCloseRect && closeRect[2] > 0) ? scaled(closeRect[2]) : scaled(64);
+		panelOuterRight  = closePos[0] + closeW;
+		headerRightLimit = closePos[0] - scaled(14);
+	} else if (hasBgPos && hasBgRect && bgRect[2] > 0) {
+		panelOuterRight  = bgPos[0] + scaled(bgRect[2]);
+		headerRightLimit = panelOuterRight - scaled(40);
+	} else if (hasCcPos && hasCcRect && ccRect[2] > 0) {
+		panelOuterRight  = ccPos[0] + scaled(ccRect[2]);
+		headerRightLimit = panelOuterRight - scaled(40);
+	} else {
+		const int tabSpanW = (tabRect[2] > 0) ? scaled(tabRect[2]) : scaled(980);
+		panelOuterRight    = tabScreenPos[0] + tabSpanW + scaled(82);
+		headerRightLimit   = tabScreenPos[0] + tabSpanW;
+	}
+
+	const int minPanelRight = tabScreenPos[0] + scaled(300);
+	const int maxPanelRight = std::max(minPanelRight, clientW - scaled(8));
+	panelOuterRight  = std::clamp(panelOuterRight, minPanelRight, maxPanelRight);
+	headerRightLimit = std::clamp(headerRightLimit, tabScreenPos[0] + scaled(240), panelOuterRight);
+
+	const int boxH = scaled(52);
+	int       boxY = 0;
+	if (hasTitlePos && titlePos[1] < tabScreenPos[1]) {
+		const int titleH       = (hasTitleRect && titleRect[3] > 0) ? scaled(titleRect[3]) : 0;
+		const int titleCenterY = titlePos[1] + titleH / 2;
+		boxY                   = titleCenterY - boxH / 2;
+		const int minY         = scaled(6);
+		const int maxY         = std::max(minY, tabScreenPos[1] - boxH - scaled(6));
+		boxY                   = std::clamp(boxY, minY, maxY);
+	} else {
+		const int aboveY = tabScreenPos[1] - boxH - scaled(16);
+		boxY             = (aboveY >= scaled(12)) ? aboveY : (tabScreenPos[1] + scaled(2));
+	}
+
+	const int btnW     = boxH;
+	const int minBoxW  = scaled(220);
+	const int textPadX = scaled(18);
+	int       boxX     = 0;
+	int       boxW     = 0;
+
+	if (isControllerLayout) {
+		boxW = btnW;
+		if (panelLeft >= scaled(300)) {
+			boxX = std::max(scaled(8), panelLeft - btnW - scaled(12));
+		} else {
+			boxX = scaled(8);
+		}
+	} else {
+		int titleCenterX = (panelLeft + panelOuterRight) / 2;
+		if (hasTitlePos && titlePos[0] > panelLeft && titlePos[0] < panelOuterRight) {
+			const int titleW = (hasTitleRect && titleRect[2] > 0) ? scaled(titleRect[2]) : 0;
+			titleCenterX     = titlePos[0] + titleW / 2;
+		}
+		uint32_t measuredStashW = 0;
+		if (textStyleBuf != nullptr && !stashTitleLbl.empty()) {
+			const IntRect measureBounds{ 0, 0, clientW, clientH };
+			uint32_t      h = 0;
+			if (!MeasureNativeText(stashTitleLbl, measureBounds, textStyleBuf, totalScale * 1.15f, &measuredStashW, &h) ||
+				measuredStashW >= 0x10000u) {
+				measuredStashW = 0;
+			}
+		}
+		const int halfTitleW = std::max(static_cast<int>(measuredStashW / 2), scaled(90));
+		const int titleRight = titleCenterX + halfTitleW + scaled(20);
+		const int availW     = headerRightLimit - titleRight;
+		const int maxBoxW    = scaled(540);
+		if (availW >= minBoxW) {
+			boxW = std::min(availW, maxBoxW);
+			boxX = titleRight;
+		} else {
+			boxW = std::min(minBoxW, std::max(0, headerRightLimit - panelLeft - scaled(16)));
+			boxX = std::max(panelLeft + scaled(8), headerRightLimit - boxW);
+		}
+	}
+
+	const int64_t boxEndX = static_cast<int64_t>(boxX) + static_cast<int64_t>(boxW);
+	const int64_t boxEndY = static_cast<int64_t>(boxY) + static_cast<int64_t>(boxH);
+	if (boxX < 0 || boxY < 0 || boxW <= 0 || boxH <= 0 ||
+		boxEndX > clientW || boxEndY > clientH) {
+		return layout;
+	}
+	if (!isControllerLayout && (boxW < minBoxW || boxW - btnW - textPadX * 2 <= 0)) {
+		return layout;
+	}
 
 	layout.valid                 = true;
 	layout.collapsedToButtonOnly = isControllerLayout;
@@ -3505,15 +3591,12 @@ auto ComputeSearchBarLayout(
 	const int    dropdownY  = static_cast<int>(dropdownY64);
 	const size_t maxFitRows = static_cast<size_t>(availH / rowHeight);
 
-	// 1. PoE-style vertical side tab flyout (docked to the right outer edge of the Stash panel)
+	// 1. PoE-style vertical side tab flyout (MKB: docked outside right edge of Stash panel; Controller: dropped down below STASH header button)
 	if (pagePickerOpen) {
-		int       sideGapX     = 0;
 		int       pickerW      = 0;
 		int       pickerRowH   = 0;
 		int       dividerGapH  = 0;
-		const int baseSideGapX = isControllerLayout ? 34 : 96;
-		if (ScalePositiveDimension(baseSideGapX, totalScale, &sideGapX) &&
-			ScalePositiveDimension(280, totalScale, &pickerW) &&
+		if (ScalePositiveDimension(280, totalScale, &pickerW) &&
 			ScalePositiveDimension(48, totalScale, &pickerRowH) &&
 			ScalePositiveDimension(8, totalScale, &dividerGapH)) {
 			// Determine which non-Shared parent tabs (0 = Personal, 2 = Gems, 3 = Materials, 4 = Runes) are enabled in BankTabs
@@ -3596,12 +3679,19 @@ auto ComputeSearchBarLayout(
 			}
 
 			const int rightMargin = ScaleBorderThickness(8, totalScale);
-			int       pickerX     = boxX + boxW + sideGapX;
-			if (pickerX + pickerW > clientW - rightMargin) {
-				pickerX = std::max(0, clientW - rightMargin - pickerW);
+			const int minPickerX  = ScaleBorderThickness(8, totalScale);
+			const int maxPickerX  = std::max(minPickerX, clientW - rightMargin - pickerW);
+			int       pickerX     = 0;
+			int       pickerY     = boxY;
+			if (isControllerLayout) {
+				pickerX = std::clamp(panelLeft - pickerW - ScaleBorderThickness(12, totalScale), minPickerX, maxPickerX);
+				pickerY = std::max(
+					tabScreenPos[1],
+					layout.pageButtonRect.y + layout.pageButtonRect.height + dropdownGapY);
+			} else {
+				pickerX = std::clamp(panelOuterRight + ScaleBorderThickness(12, totalScale), minPickerX, maxPickerX);
+				pickerY = boxY;
 			}
-
-			const int     pickerY      = boxY;
 			const int64_t pickerAvailH = maxBottom - static_cast<int64_t>(dropdownPad) * 2 - static_cast<int64_t>(pickerY);
 			const int     parentSecH   = static_cast<int>(enabledParentTabCount) * pickerRowH;
 			const int     sharedAvailH = static_cast<int>(pickerAvailH) - parentSecH - dividerGapH;
@@ -4106,10 +4196,12 @@ void EnsureLocalizedSearchPlaceholder() {
 	std::wstring gemsLbl      = L"Gems";
 	std::wstring materialsLbl = L"Materials";
 	std::wstring runesLbl     = L"Runes";
+	std::wstring stashLbl     = L"STASH";
 	LookupLocalizedString("personal", 8, personalLbl);
 	LookupLocalizedString("gems", 4, gemsLbl);
 	LookupLocalizedString("materials", 9, materialsLbl);
 	LookupLocalizedString("runes", 5, runesLbl);
+	LookupLocalizedString("stash", 5, stashLbl);
 
 	std::lock_guard<std::mutex> lock(g_StateMutex);
 	if (!g_PlaceholderResolved) {
@@ -4118,6 +4210,7 @@ void EnsureLocalizedSearchPlaceholder() {
 		g_TabLabelGems        = std::move(gemsLbl);
 		g_TabLabelMaterials   = std::move(materialsLbl);
 		g_TabLabelRunes       = std::move(runesLbl);
+		g_TitleLabelStash     = std::move(stashLbl);
 		g_PlaceholderResolved = true;
 	}
 }
@@ -4138,7 +4231,8 @@ void PollControllerStashInput(
 	}
 
 	const auto moveControllerCursor = [&](POINT targetPt) noexcept {
-		if (!SafeMoveControllerCursor(targetPt.x, targetPt.y)) {
+		(void)SafeMoveControllerCursor(targetPt.x, targetPt.y);
+		if (GetForegroundWindow() == gameHwnd) {
 			POINT screenPt = targetPt;
 			if (ClientToScreen(gameHwnd, &screenPt)) {
 				SetCursorPos(screenPt.x, screenPt.y);
@@ -4160,9 +4254,16 @@ void PollControllerStashInput(
 		TrackControllerPreFlyoutCursor(g_ControllerFlyoutCursor, layout, *inOutCursorPt);
 	}
 
-	const XInputGetStateFn fnXInput = ResolveXInputGetState();
-	XInputControllerState  state{};
-	const bool             connected = PollActiveXInputState(fnXInput, nowTickMs, g_XInputPollCache, &state);
+	XInputControllerState state{};
+	bool                  connected = PollNativeControllerState(&state);
+	if (connected) {
+		if (!g_LoggedNativeControllerPoll.exchange(true, std::memory_order_acq_rel) && g_PluginCtx != nullptr) {
+			g_PluginCtx->LogInfo("StashSearch: PollNativeControllerState active (controller mode).");
+		}
+	} else {
+		const XInputGetStateFn fnXInput = ResolveXInputGetState();
+		connected                       = PollActiveXInputState(fnXInput, nowTickMs, g_XInputPollCache, &state);
+	}
 	if (!connected) {
 		g_PrevControllerADown           = false;
 		g_ControllerLastStickStepTickMs = 0;
@@ -4438,6 +4539,7 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 	std::wstring                                   gemsLbl;
 	std::wstring                                   materialsLbl;
 	std::wstring                                   runesLbl;
+	std::wstring                                   stashLbl;
 	std::wstring                                   imeComp;
 	std::vector<MatchEntry>                        matches;
 	bool                                           isFocused            = false;
@@ -4492,6 +4594,7 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 		gemsLbl              = g_TabLabelGems;
 		materialsLbl         = g_TabLabelMaterials;
 		runesLbl             = g_TabLabelRunes;
+		stashLbl             = g_TitleLabelStash;
 		imeComp              = g_ImeCompositionText;
 		matches              = g_Matches;
 		isFocused            = g_IsFocused;
@@ -4561,6 +4664,7 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 		gemsLbl,
 		materialsLbl,
 		runesLbl,
+		stashLbl,
 		customPersonalName,
 		customSharedNames,
 		tabRenameFocused,
@@ -4625,6 +4729,7 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 				gemsLbl,
 				materialsLbl,
 				runesLbl,
+				stashLbl,
 				customPersonalName,
 				customSharedNames,
 				tabRenameFocused,
@@ -4652,7 +4757,8 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 			UpdateCurrentLayout(layout, true, nowTickMs);
 			if (shouldFocus) {
 				const HWND gameHwnd = FindGameWindow();
-				if (!SafeMoveControllerCursor(focusPt.x, focusPt.y) && gameHwnd != nullptr) {
+				(void)SafeMoveControllerCursor(focusPt.x, focusPt.y);
+				if (gameHwnd != nullptr && GetForegroundWindow() == gameHwnd) {
 					POINT screenPt = focusPt;
 					if (ClientToScreen(gameHwnd, &screenPt)) {
 						SetCursorPos(screenPt.x, screenPt.y);
@@ -4664,17 +4770,28 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 	}
 
 	if (!g_LoggedFirstStashFrame.exchange(true, std::memory_order_acq_rel) && g_PluginCtx != nullptr) {
-		char msg[256]{};
+		uintptr_t titleW = 0;
+		uintptr_t closeW = 0;
+		uintptr_t bgW    = 0;
+		SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "title", &titleW);
+		SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "close", &closeW);
+		SafeCall_FindChild(g_Native.fnWidgetFindChild, bankPanel, "background", &bgW);
+		char msg[320]{};
 		std::snprintf(
 			msg,
 			sizeof(msg),
-			"StashSearch: rendering search box at (%d, %d, %dx%d) scale=%.3f fontIndex=%u",
+			"StashSearch: rendering search box at (%d, %d, %dx%d) scale=%.3f fontIndex=%u controller=%u nativeCtrl=%u title=%u close=%u bg=%u",
 			layout.searchBox.x,
 			layout.searchBox.y,
 			layout.searchBox.width,
 			layout.searchBox.height,
 			static_cast<double>(layout.scale),
-			fontIndex);
+			fontIndex,
+			layout.collapsedToButtonOnly ? 1U : 0U,
+			(g_Native.fnIsControllerButtonDown != 0 && g_Native.fnGetSecondaryAxis != 0) ? 1U : 0U,
+			titleW != 0 ? 1U : 0U,
+			closeW != 0 ? 1U : 0U,
+			bgW != 0 ? 1U : 0U);
 		g_PluginCtx->LogInfo(msg);
 	}
 
@@ -4705,11 +4822,19 @@ void RenderSearchBarAndDropdown(uintptr_t bankPanel) {
 				const int vGap                 = std::max(2, ScaleBorderThickness(5, layout.scale));
 				const int gapRight             = ScaleBorderThickness(14, layout.scale);
 				const int glyphTrailingAdvance = ScaleBorderThickness(10, layout.scale);
-				const int arrowCx              = layout.pageButtonRect.x - gapRight - halfW;
 				const int centerY              = layout.pageButtonRect.y + layout.pageButtonRect.height / 2;
+				const int leftNeeded           = static_cast<int>(r3W) + halfW * 2 + gapRight + ScaleBorderThickness(8, layout.scale);
+				int       arrowCx              = 0;
+				int       r3X                  = 0;
+				if (layout.pageButtonRect.x < leftNeeded) {
+					arrowCx = layout.pageButtonRect.x + layout.pageButtonRect.width + gapRight + halfW;
+					r3X     = arrowCx + halfW + ScaleBorderThickness(6, layout.scale);
+				} else {
+					arrowCx = layout.pageButtonRect.x - gapRight - halfW;
+					r3X     = (arrowCx - halfW) - static_cast<int>(r3W) + glyphTrailingAdvance;
+				}
 				DrawUpDownChevrons(arrowCx, centerY, halfW, vGap, kColorFocusedBorder);
 
-				const int r3X = (arrowCx - halfW) - static_cast<int>(r3W) + glyphTrailingAdvance;
 				const int r3Y = layout.pageButtonRect.y + (layout.pageButtonRect.height - static_cast<int>(r3H)) / 2;
 				const IntRect r3Rect{ r3X, r3Y, static_cast<int>(r3W), static_cast<int>(r3H) };
 				DrawNativeText(kR3Glyph, r3Rect, textStyleBuf, r3Scale);
@@ -5273,15 +5398,33 @@ auto InitializePlugin(const D2RL::PluginContext* ctx) -> bool {
 	g_UiMessageHandle              = D2RL::SharedEvents::InvalidHandle;
 	g_Native.originalBankPanelDraw = nullptr;
 	g_LoggedFirstStashFrame.store(false, std::memory_order_release);
+	g_LoggedNativeControllerPoll.store(false, std::memory_order_release);
 	ResetSearchState();
 	g_ShuttingDown.store(false, std::memory_order_release);
 	LoadPersistedConfig(ctx);
 
 	const HMODULE coreModule = GetModuleHandleW(L"D2RCore.dll");
-	if (ctx->exeBase == 0 || coreModule == nullptr || !ResolveNativePointers(ctx->exeBase, coreModule)) {
-		ctx->LogError("StashSearch: signature or D2RCore verification failed.");
+	std::string   resolveFailure;
+	if (ctx->exeBase == 0 || coreModule == nullptr || !ResolveNativePointers(ctx->exeBase, coreModule, &resolveFailure)) {
+		char errBuf[256]{};
+		std::snprintf(errBuf, sizeof(errBuf), "StashSearch: signature or D2RCore verification failed (%s).",
+			resolveFailure.empty() ? "invalid context" : resolveFailure.c_str());
+		ctx->LogError(errBuf);
 		ClearResolvedPointers();
 		return false;
+	}
+	{
+		char ctrlBuf[128]{};
+		const bool btnOk  = g_Native.fnIsControllerButtonDown != 0;
+		const bool mgrOk  = g_Native.fnGetInputManager != 0;
+		const bool axisOk = g_Native.fnGetSecondaryAxis != 0;
+		std::snprintf(ctrlBuf, sizeof(ctrlBuf),
+			"StashSearch: native controller input=%u (btn=%u mgr=%u axis=%u).",
+			(btnOk && mgrOk && axisOk) ? 1U : 0U,
+			btnOk ? 1U : 0U,
+			mgrOk ? 1U : 0U,
+			axisOk ? 1U : 0U);
+		ctx->LogInfo(ctrlBuf);
 	}
 
 	if (ctx->QueryService(&g_SharedEventService) == D2RL::ServiceQueryResult::Success &&
@@ -5325,7 +5468,7 @@ auto InitializePlugin(const D2RL::PluginContext* ctx) -> bool {
 							static_cast<uint32_t>(sizeof(kBytes_BankPanelDraw_23AA60)),
 							&Detour_BankPanelDraw,
 							&g_Native.originalBankPanelDraw)) {
-						ctx->LogInfo("Pyre Stash Search 1.3.1+rev.7 initialized and BankPanel::Draw hook installed.");
+						ctx->LogInfo("Pyre Stash Search 1.4.0+rev.0 initialized and BankPanel::Draw hook installed.");
 						return true;
 					}
 					ctx->LogError("PyreStashSearch: failed to install BankPanel::Draw inline hook.");
@@ -5350,7 +5493,7 @@ const D2RL::PluginInfo kPluginInfo = {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "pyre-stashsearch",
 	.name        = "Pyre Stash Search",
-	.version     = "1.3.1+rev.7",
+	.version     = "1.4.0+rev.0",
 	.author      = "PyreFly",
 	.description = "Cross-page stash search with boolean filters, item highlighting, and an expandable tab flyout with custom tab names. Inspired by yinyin333333.",
 	.flags       = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -5370,7 +5513,7 @@ extern "C" __declspec(dllexport) auto __cdecl D2RLoaderLoadPlugin(const D2RL::Pl
 
 extern "C" __declspec(dllexport) void __cdecl D2RLoaderUnloadPlugin() noexcept {
 	if (StashSearch::g_PluginCtx != nullptr) {
-		StashSearch::g_PluginCtx->LogInfo("Pyre Stash Search 1.3.1+rev.7 unloading.");
+		StashSearch::g_PluginCtx->LogInfo("Pyre Stash Search 1.4.0+rev.0 unloading.");
 	}
 	StashSearch::g_ShuttingDown.store(true, std::memory_order_release);
 	StashSearch::UnregisterSharedUiListener();

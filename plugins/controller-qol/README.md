@@ -1,6 +1,6 @@
 # Controller QOL Updates
 
-**1.3.1+rev.100 · by PyreFly · Windows x64 / D2RLoader 1.3.1 / plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0 / plugin ABI 5**
 
 Controller item shortcuts, direct ground looting, menu navigation and optional
 right-stick skill aiming. This README covers the default button combinations,
@@ -405,7 +405,7 @@ your active profile holds your choices.
 
 ## Compatibility and validation
 
-Requires Windows x64, D2RLoader 1.3.1 / plugin ABI 4 and supported native builds;
+Requires Windows x64, D2RLoader 1.4.0 / plugin ABI 5 and supported native builds;
 see [compatibility](COMPATIBILITY.txt). Disable the old standalone Controller
 Aim Test plugin before using integrated aim. Another plugin changing the same
 native paths can still conflict; unsupported paths retain native behavior.

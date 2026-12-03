@@ -38,6 +38,23 @@ std::atomic<unsigned> insertedLiftPixels{Sockets::DefaultInsertedLiftPixels};
 using IsHdFn=bool(__fastcall*)();
 IsHdFn isHd{};
 D2RLChat::NativeCommands chatCommands;
+const D2RL::ChatCommandService* chatService{};
+bool sdkChatRegistered{};
+thread_local const D2RL::PluginContext* activeChatReplyCtx{};
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* callCtx) noexcept : previous(activeChatReplyCtx) {
+        activeChatReplyCtx = callCtx;
+    }
+    ~ChatReplyScope() { activeChatReplyCtx = previous; }
+};
+void EmitCommandMessage(const char* text, D2RL::ConsoleMessageKind kind = D2RL::ConsoleMessageKind::Output) noexcept {
+    if (!text || !*text) return;
+    if (ctx) ctx->WriteConsoleMessage(text, kind);
+    if (activeChatReplyCtx && chatService && chatService->reply) {
+        (void)chatService->reply(activeChatReplyCtx, text);
+    }
+}
 constexpr char CommandHelp[]="always/default/off; size/opacity; ring/center; lift; status";
 // Native description[64] includes its terminator; an overlong help string
 // rejects the entire slash-command registration.
@@ -197,20 +214,40 @@ bool SaveAppearance(const char* key,unsigned value) noexcept {
 D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::ConsoleCommandContext* command,void*) noexcept {
     if(!command || command->contextSize<D2RL::ConsoleCommandContextSize || command->plugin!=ctx ||
        command->argsLength>16 || (!command->args && command->argsLength)) return D2RL::ConsoleCommandResult::Failed;
-    const auto arg=Sockets::Trim(std::string_view(command->args?command->args:"",command->argsLength));
+    const auto trimmed=Sockets::Trim(std::string_view(command->args?command->args:"",command->argsLength));
+    char lowerBuf[32]{};
+    const auto copyLen=std::min<std::size_t>(trimmed.size(),sizeof(lowerBuf)-1);
+    for(std::size_t i=0;i<copyLen;++i) {
+        const auto ch=static_cast<unsigned char>(trimmed[i]);
+        lowerBuf[i]=static_cast<char>((ch>='A' && ch<='Z')?(ch-'A'+'a'):ch);
+    }
+    const std::string_view arg(lowerBuf,copyLen);
+    constexpr auto UsageMessage="Usage: /sockets [always|default|on|off|toggle|status] | size|opacity|ring|center|lift <n>";
     const bool sizeCommand=arg.starts_with("size "),opacityCommand=arg.starts_with("opacity ");
     const bool liftCommand=arg.starts_with("lift ");
     const bool ringCommand=arg.starts_with("ring "),centerCommand=arg.starts_with("center ");unsigned requested{};
     if(sizeCommand || opacityCommand) {
-        if(!Sockets::ParsePercent(arg.substr(sizeCommand?5:8),requested)) return D2RL::ConsoleCommandResult::InvalidArguments;
+        if(!Sockets::ParsePercent(arg.substr(sizeCommand?5:8),requested)) {
+            EmitCommandMessage(UsageMessage,D2RL::ConsoleMessageKind::Warning);
+            return D2RL::ConsoleCommandResult::InvalidArguments;
+        }
     } else if(ringCommand || centerCommand) {
-        if(!Sockets::ParseRingOpacity(arg.substr(ringCommand?5:7),requested)) return D2RL::ConsoleCommandResult::InvalidArguments;
+        if(!Sockets::ParseRingOpacity(arg.substr(ringCommand?5:7),requested)) {
+            EmitCommandMessage(UsageMessage,D2RL::ConsoleMessageKind::Warning);
+            return D2RL::ConsoleCommandResult::InvalidArguments;
+        }
     } else if(liftCommand) {
-        if(!Sockets::ParseLift(arg.substr(5),requested)) return D2RL::ConsoleCommandResult::InvalidArguments;
-    } else if(arg!="always" && arg!="default" && arg!="on" && arg!="off" && arg!="status" && arg!="toggle" && !arg.empty()) return D2RL::ConsoleCommandResult::InvalidArguments;
+        if(!Sockets::ParseLift(arg.substr(5),requested)) {
+            EmitCommandMessage(UsageMessage,D2RL::ConsoleMessageKind::Warning);
+            return D2RL::ConsoleCommandResult::InvalidArguments;
+        }
+    } else if(arg!="always" && arg!="default" && arg!="on" && arg!="off" && arg!="status" && arg!="toggle" && !arg.empty()) {
+        EmitCommandMessage(UsageMessage,D2RL::ConsoleMessageKind::Warning);
+        return D2RL::ConsoleCommandResult::InvalidArguments;
+    }
     static std::mutex commandMutex;
     const std::lock_guard commandGuard(commandMutex);
-    if(!ready.load()) {ctx->WriteConsoleMessage("Sockets: unsupported build or hook unavailable.",D2RL::ConsoleMessageKind::Warning);return D2RL::ConsoleCommandResult::Failed;}
+    if(!ready.load()) {EmitCommandMessage("Sockets: unsupported build or hook unavailable.",D2RL::ConsoleMessageKind::Warning);return D2RL::ConsoleCommandResult::Failed;}
     if(sizeCommand) {scalePercent.store(requested);scaleObserved.store(false);circleObserved.store(false);}
     if(opacityCommand) {opacityPercent.store(requested);opacityObserved.store(false);}
     if(ringCommand) rimOpacityPercent.store(requested);
@@ -229,11 +266,11 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
     const auto size=scalePercent.load();
     const auto mode=enabled.load()?(alwaysVisible.load()?"always (styled)":"default (styled hover)"):"off (native appearance)";
     std::snprintf(message,sizeof(message),"Sockets: %s; art size %u%% (%s); circles %u%% (%s); inserted opacity %u%% (%s); ring %u%%; center %u%%; lift %upx.",mode,scaleReady.load()?size:100,scaleReady.load()?"HD":"native",circleReady.load()?Sockets::CircleScalePercent(size):100,circleReady.load()?"HD":"native",opacityPercent.load(),opacityReady.load()?"native fade input":"native fallback",rimOpacityPercent.load(),centerOpacityPercent.load(),insertedLiftPixels.load());
-    ctx->WriteConsoleMessage(message);
+    EmitCommandMessage(message);
     if(arg!="status") ctx->LogInfo(message);
     if(!saved) {
         constexpr auto warning="Sockets: setting applied for this session, but config save failed. Check config access/size and retry the command.";
-        ctx->WriteConsoleMessage(warning,D2RL::ConsoleMessageKind::Warning);ctx->LogWarn(warning);
+        EmitCommandMessage(warning,D2RL::ConsoleMessageKind::Warning);ctx->LogWarn(warning);
         return D2RL::ConsoleCommandResult::Failed;
     }
     if(changedKey) D2RL::LogInfoF(ctx,"Sockets: saved %s=%u to config.",changedKey,requested);
@@ -242,10 +279,23 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
 void ChatCommand(const char* args,void*) noexcept {
     if(!ctx) return;
     const auto length=args?strnlen_s(args,17):0;
-    if(length>16) return;
+    if(length>16) {
+        EmitCommandMessage("Usage: /sockets [always|default|on|off|toggle|status] | size|opacity|ring|center|lift <n>",D2RL::ConsoleMessageKind::Warning);
+        return;
+    }
     const D2RL::ConsoleCommandContext command{.contextSize=D2RL::ConsoleCommandContextSize,
         .argsLength=static_cast<std::uint32_t>(length),.args=args,.plugin=ctx};
     Command(nullptr,&command,nullptr);
+}
+void __cdecl SdkChatCommand(const D2RL::PluginContext* callCtx,const char* args,void*) noexcept {
+    const ChatReplyScope replyScope(callCtx ? callCtx : ctx);
+    if(ctx) {
+        char preview[32]{};
+        const auto len=args?strnlen_s(args,sizeof(preview)-1):0;
+        if(len) std::memcpy(preview,args,len);
+        D2RL::LogInfoF(ctx,"Sockets: /sockets '%s'",preview);
+    }
+    ChatCommand(args,nullptr);
 }
 void LoadSettings() noexcept {
     Sockets::Settings settings;unsigned rejected{},required{};char config[Sockets::ConfigCapacity]{};
@@ -258,6 +308,16 @@ void LoadSettings() noexcept {
     if(rejected && ctx) ctx->LogWarn("Sockets: invalid setting ignored; valid values or per-setting defaults retained.");
 }
 bool RegisterChatCommand() {
+    const D2RL::ChatCommandService* queried{};
+    if(ctx->QueryService(&queried)==D2RL::ServiceQueryResult::Success &&
+       D2RL::HasChatCommandServiceField(queried,D2RL::ChatCommandServiceRequiredSize) &&
+       queried->registerCommand &&
+       queried->registerCommand(ctx,"sockets",SdkChatCommand,nullptr)==D2RL::ChatCommands::Result::Success) {
+        chatService=queried;
+        sdkChatRegistered=true;
+        ctx->LogInfo("Sockets: registered /sockets via SDK ChatCommandService.");
+        return true;
+    }
     return chatCommands.Start(ctx) && chatCommands.Register("sockets",ChatCommand,nullptr,CommandHelp);
 }
 }
@@ -266,7 +326,7 @@ extern "C" void SocketScaleSprite(void* sprite,Sockets::Point* position,float* s
 extern "C" void* SocketCircleSprite(void* sprite,Sockets::Point* position,float* scale,const CircleState* state) noexcept {return CircleSprite(sprite,position,scale,state);}
 D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginInfo* {
     static constexpr D2RL::PluginInfo info{.infoSize=D2RL::PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,
-        .id="always-show-sockets",.name="Always Show Sockets",.version="1.3.1+rev.2",.author="PyreFly",
+        .id="always-show-sockets",.name="Always Show Sockets",.version="1.4.0+rev.0",.author="PyreFly",
         .description="Native socket visibility and appearance controls.",.flags=D2RL::PluginFlags::Client|D2RL::PluginFlags::NativeHooks};
     return &info;
 }
@@ -275,11 +335,12 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
     ctx=context;
     LoadSettings();
     if(!ctx->RegisterConsoleCommand("sockets",Command,CommandHelp)) return false;
-    if(!Sockets::Hash(reinterpret_cast<HMODULE>(ctx->exeBase),"93021DAD48533BCFCA8A95C69A0CC00CDB9008A3CE6CEBA1D04C7ACA71985A10") ||
-       !Sockets::Hash(GetModuleHandleW(L"D2RCore.dll"),"2A868D013D2E0830BD2D9E04B918B19E46A73CF726C833E70D089B948FDEB5A2") ||
-       !ctx->CheckExpectedBytes(0x2a73a0,PostIconBytes,sizeof(PostIconBytes)) ||
-       !ctx->CheckExpectedBytes(0x2a73c0,SocketBytes,sizeof(SocketBytes))) {
-        ctx->LogWarn("Sockets: exact-build guard refused; native display preserved.");return true;
+    const bool postIconMatch=ctx->CheckExpectedBytes(0x2a73a0,PostIconBytes,sizeof(PostIconBytes));
+    const bool socketMatch=ctx->CheckExpectedBytes(0x2a73c0,SocketBytes,sizeof(SocketBytes));
+    if(!postIconMatch || !socketMatch) {
+        D2RL::LogWarnF(ctx,"Sockets: native byte guard refused (postIcon@0x2a73a0=%s, socket@0x2a73c0=%s); native display preserved.",
+            postIconMatch?"ok":"mismatch",socketMatch?"ok":"mismatch");
+        return true;
     }
     if(!ctx->InstallInlineHook(0x2a73c0,SocketBytes,sizeof(SocketBytes),reinterpret_cast<void*>(SocketHook),&socketOriginal) || !socketOriginal) return true;
     if(!ctx->InstallInlineHook(0x2a73a0,PostIconBytes,sizeof(PostIconBytes),reinterpret_cast<void*>(SocketPostIconEntry),&SocketPostIconOriginal) || !SocketPostIconOriginal) return true;
@@ -308,7 +369,13 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         if(!RegisterChatCommand())
             D2RL::LogWarnF(ctx,"Sockets: native chat registration unavailable (%s); debug-console command remains available.",chatCommands.Reason().c_str());
     } catch(...) {ctx->LogWarn("Sockets: native chat registration failed; debug-console command remains available.");}
-    ctx->LogInfo("Sockets 1.3.1+rev.2: admitted; saved display mode and appearance loaded; setting commands save automatically.");
+    ctx->LogInfo("Sockets 1.4.0+rev.0: admitted; saved display mode and appearance loaded; setting commands save automatically.");
     return true;
 }
-D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {chatCommands.Stop();enabled.store(false);ready.store(false);scaleReady.store(false);opacityReady.store(false);circleReady.store(false);ringRegistered=false;ringResources.Stop(ctx);}
+D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
+    if(ctx && chatService && sdkChatRegistered && chatService->unregisterCommand) {
+        (void)chatService->unregisterCommand(ctx,"sockets");
+    }
+    sdkChatRegistered=false;chatService=nullptr;
+    chatCommands.Stop();enabled.store(false);ready.store(false);scaleReady.store(false);opacityReady.store(false);circleReady.store(false);ringRegistered=false;ringResources.Stop(ctx);
+}
