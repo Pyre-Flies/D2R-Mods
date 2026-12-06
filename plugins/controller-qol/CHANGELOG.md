@@ -1,5 +1,9 @@
 # Controller QOL changelog
 
+## 1.4.0+rev.1 - 2026-12-06
+
+- Let controller ground labels follow D2R's own **Show Items** mode and `/nopickup`. Remove the permanent filtered-label lock and the label press/release hooks; Controller QOL now only refreshes labels the game has already made visible. Fixes [#3](https://github.com/Pyre-Flies/D2R-Mods/issues/3).
+
 ## 1.3.1+rev.100 - 2026-11-16
 
 - Add in-game `Options > Gameplay` controller settings via `D2RL::Settings` (portal/stash/chest priority toggles, target snapping, reticle overlay visibility/colors/thickness/size, reticle speed, snap radius, and overlay smoothing), add `reticle_size_percent`, trim unused shortcut/debug toggles from the settings panel, and allow portal priority toggles to live-reload.

@@ -30,7 +30,7 @@ complete approach/walk contract. See [the live-failure follow-up](../../plugins/
 | `0x878D30` | TabBar controller navigation | Filters before selection mutation |
 | `0x27DF80` | Main UI switcher | Menu navigation path |
 | `0x14C6810` | Skill Tree navigation (`SkillsPanel` message handler) | Skill sub-tab handling (`6->19`, `7->20`) plus rev.90 single-press `A` allocation (`action==0 && !repeat -> action=14`, matching `SkillsPanel` button-activate dispatch at `0x14C6974` to `0x14C7370`) |
-| `0xC66A0` / `0xC6E90` | Ground-label press/release | Scoped controller-label behavior |
+| `0xC66A0` / `0xC6E90` | Ground-label press/release | Native Show Items and `/nopickup` paths; Controller QOL does not hook or consume them |
 | `0x86D410` | Controller-prompt widget scope | Prompt draw scope; global renderer hook was removed for coexistence |
 | calls `0x86D6A9` / `0x86D6F3` | Controller prompt text/spacing | Exact five-byte CALL redirects; retained relay/lifetime requirements |
 

@@ -198,8 +198,7 @@ These are retained code locations, **not newly requalified by this potion change
 | TabBar message routing | D2R RVA 0x878D30 | SDK InstallInlineHook; `qol_navigation.cpp`, `native_signatures.h` |
 | Main menu routing | 0x27DF80 | SDK InstallInlineHook; `menu_signatures.h` |
 | Skill Tree routing | 0x14C6810 | SDK InstallInlineHook; `skills_signatures.h` |
-| Label press/release | 0xC66A0 / 0xC6E90 | SDK InstallInlineHook; `label_signatures.h` |
-| Set/refresh filtered labels | 0x1FAE90 / 0xCE450 | Existing native calls in `qol_navigation.cpp` |
+| Refresh visible filtered labels | 0xCE450 | Guarded native call in `qol_navigation.cpp`; Show Items state is never written |
 | Scoped glyph widget/text draw | 0x86D410 / 0x902E20 | SDK InstallInlineHook; `glyph_signatures.h` |
 | Ground tooltip / pickup | 0xCBEB0 / 0x471950 | SDK InstallInlineHook in `plugin_main.cpp` |
 | Ground action dispatch | Table 0x1D2A790 + opcode*8 | SDK PatchWriteU64 with expected original pointer; GroundLoot namespace |

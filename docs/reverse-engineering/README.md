@@ -68,9 +68,9 @@ alongside it. Never assume ASLR-stable process addresses.
 | D2R.exe | `0x878D30` | TabBar controller navigation target | Controller probe build only; exact-byte guarded |
 | D2R.exe | `0x27DF80` | UI switcher path | Controller probe build only; exact-byte guarded |
 | D2R.exe | `0x14C6810` | Skill Tree controller path | Controller probe build only; exact-byte guarded |
-| D2R.exe | `0xC66A0` / `0xC6E90` | Ground-label press/release paths | Controller probe build only; exact-byte guarded |
-| D2R.exe | `0x1FAE90` | Label setter | Controller probe build only; exact-byte guarded |
-| D2R.exe | `0xCE450` | Label refresh | Controller probe build only; exact-byte guarded |
+| D2R.exe | `0xC66A0` / `0xC6E90` | Ground-label press/release paths | Not hooked; native Show Items and `/nopickup` actions pass through |
+| D2R.exe | `0x1FAE90` | Label setter | Signature used as a layout witness only; Controller QOL does not call it |
+| D2R.exe | `0xCE450` | Label refresh | Guarded call only while Show Items already shows labels |
 | Installed provider ABI | operation `64` bytes, page `+56`; destination `40` bytes, page `+32` | Explicit Shared Stash transaction page | Additive ABI observed in tested provider; legacy non-shared layouts remain 56/32 bytes |
 | D2R.exe | `0x15F660` | Stored-item belt placement action | Controller QOL tested profile; native asynchronous submission requires SDK observation |
 | D2R.exe | `0x159B30` / `0x2CF680` | Advanced-stash withdrawal sender / widget wrapper | Reimagined Materials/Gems/Runes surfaces; UI-thread and layout-qualified |

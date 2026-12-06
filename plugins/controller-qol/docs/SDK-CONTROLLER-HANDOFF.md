@@ -215,8 +215,6 @@ All addresses in this section are **game RVAs**. Current QOL uses SDK-managed in
 
 | RVA | Observed purpose | Current wrapper ABI | Desired SDK replacement |
 |---|---|---|---|
-|0xC66A0|Label press|void(unsigned char channel)|Scoped consumption of vanilla label action|
-|0xC6E90|Label release|void(unsigned char channel)|Paired release/cancellation semantics|
 |0x27DF80|Main menu/UI switcher messages|void(void* panel,void* message)|Main-panel navigation actions|
 |0x878D30|Tab-bar message handler before selection mutation|void(void* widget,void* message)|Scoped tab navigation interception|
 |0x14C6810|Skill menu messages|void(void* panel,void* message)|Skill sub-tab actions|
@@ -228,7 +226,7 @@ All addresses in this section are **game RVAs**. Current QOL uses SDK-managed in
 
 All native wrappers above use the Windows x64 calling convention (spelled __fastcall in our source). Exact parameter meaning remains an observed contract; opaque widget/message objects are not safe SDK structs.
 
-Relevant source symbols: HookLabelPress/Release, HookMenuMessage, HookTabMessage, HookSkillsMessage, HookBankMessage in src/qol_navigation.cpp; HookWidget/HookText in src/qol_glyphs.cpp.
+Relevant source symbols: HookMenuMessage, HookTabMessage, HookSkillsMessage, HookBankMessage in src/qol_navigation.cpp; HookWidget/HookText in src/qol_glyphs.cpp. Label press/release are no longer hooked; Show Items stays native.
 
 ### Byte witnesses
 
@@ -236,8 +234,6 @@ The following are exact leading bytes from the current source profiles. Hex stri
 
 | RVA | Bytes | Source witness |
 |---|---|---|
-|0xC66A0|`48 89 5C 24 10 48 89 7C 24 18 55 48 8D AC 24 A0 FB FF FF`|label_signatures.h:LabelBytes0; 19 bytes|
-|0xC6E90|`40 53 48 83 EC 20 0F B6 D9 84 C9 75 07 E8 DE A8 01 00 EB 05`|label_signatures.h:LabelBytes1; 20 bytes|
 |0x27DF80|`48 89 5C 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57`|menu_signatures.h:MenuBytes0; 18 bytes|
 |0x878D30|`4C 8B DC 49 89 5B 18 49 89 73 20 57 48 81 EC E0 00 00`|native_signatures.h:NativeBytes0; 18 bytes|
 |0x23CAA0|`48 89 5C 24 10 57 48 83 EC 20 48 8B 02 48 8B D9`|shared_page_signatures.h:Handler; 16 bytes|
