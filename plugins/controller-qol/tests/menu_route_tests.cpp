@@ -123,12 +123,6 @@ int main() {
     Check(!Probe::RecoverControllerLabels(true,false,true,1,0),"keyboard mode untouched");
     Check(!Probe::RecoverControllerLabels(false,true,true,1,0),"disabled recovery untouched");
     Check(!Probe::RecoverControllerLabels(true,true,true,-1,0) && !Probe::RecoverControllerLabels(true,true,true,1,2),"unknown state refused");
-    Check(Probe::LockFilteredLabels(true,true,true,true,true,0),"controller filtered labels locked");
-    Check(!Probe::LockFilteredLabels(true,true,true,true,false,0),"keyboard Alt press/release pass through");
-    Check(!Probe::LockFilteredLabels(true,true,true,true,true,1),"unfiltered channel untouched");
-    Check(!Probe::LockFilteredLabels(true,true,true,false,true,0),"out of game native labels preserved");
-    for(bool controller : {true,false,true,false})
-        Check(Probe::LockFilteredLabels(true,true,true,true,controller,0)==controller,"input mode transitions update ownership");
     Check(Probe::EnterFilterItems(true,true,13),"focused filter Down enters lower section");
     Check(!Probe::EnterFilterItems(false,true,13) && !Probe::EnterFilterItems(true,false,13),"disabled or unfocused input passes through");
     for(unsigned action : {0u,7u,8u,12u,16u,19u,20u,22u})

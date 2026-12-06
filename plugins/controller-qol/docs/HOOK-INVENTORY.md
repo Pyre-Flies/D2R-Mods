@@ -23,7 +23,6 @@ SDK inline hooks: loader owns executable patches/trampolines; plugin typically s
 | Ground-action observation; dispatch pending loot after native actions | Game: 18 entries listed below | SDK inline hooks; src/ground_action_hooks.h | Fixed32-byte witnesses in compatibility_signatures.h; predecessor called once then observer. Packet table is not patched. Partial install leaves observers inactive; loader owns hook cleanup. Another hook at these entries can prevent installation. |
 | Ground placard text / assigned loot buttons | Game0xCBEB0 | SDK inline hook; plugin_main.cpp HookBuildGroundItemTooltip | Caller supplies current live16 bytes as expected. Separate GetItemCode fingerprint exists but does not independently qualify this entry. Broad tooltip sharing surface. |
 | Native ground pickup suppression/filtering | Game CALLs `0x410005`, `0x4112F5`, `0x416126`, `0x41738D`, `0x4BA0EF`, `0x4BBAD0`, `0x55496C` | Seven SDK PatchBytes CALL redirects; pickup_calls.h + plugin_main.cpp HookPickup | Exact five-byte witnesses for build 3.3.93847. Shared entry `0x471950` is untouched, so Auto Deposit may retain ownership and allowed calls traverse it. Wrapper remains passthrough unless every call publishes. |
-| Label press/release, keep filtered labels visible for L1 looting | Game0xC66A0 /0xC6E90 | SDK inline hooks; qol_navigation.cpp | Fixed signatures; intentionally suppresses configured label actions. Other label-toggle plugins may want the same inputs. |
 | Main menu trigger navigation | Game0x27DF80 | SDK inline hook; qol_navigation.cpp | Fixed signature; changes recognized menu messages. |
 | Tab-bar navigation | Game0x878D30 | SDK inline hook; qol_navigation.cpp | native_signatures.h; filters before selection mutation. Broad UI function: review scoping for newly added panels. |
 | Skill sub-tabs retain bumpers | Game0x14C6810 | SDK inline hook; qol_navigation.cpp | Fixed signature; scoped skill behavior. |
@@ -34,7 +33,7 @@ SDK inline hooks: loader owns executable patches/trampolines; plugin typically s
 | Controller prompt text/spacing | Game0x86D6A9 /0x86D6F3 | Two SDK PatchBytes CALL redirects; glyph_calls.h | Exact5-byte calls; near RX relay/pinned plugin retained for delayed calls. Inactive unless all glyph pieces succeed. Global renderer0x902E20 is no longer hooked. |
 | Physical controller interception | xinput1_4 /xinput1_3: XInputGetState +ordinal100; xinput9_1_0: XInputGetState when available | Manual entry patch; controller_input.cpp +xinput_hook.h | Verified MOV prologue or pinnable module-backed E9; aligned8-byte CAS, original tail bytes preserved. Earlier private relay chains rejected. Shutdown drains filtering, keeps pass-through code/records for process lifetime. Other owners may still alter input semantics. |
 
-Count:30 candidate game inline-hook entries,9 game CALL patches, and up to6 resolved XInput entries (the observed system has5; xinput9_1_0 ordinal100 absent). These are potential sites, not a runtime activation claim.
+Count:28 candidate game inline-hook entries,9 game CALL patches, and up to6 resolved XInput entries (the observed system has5; xinput9_1_0 ordinal100 absent). These are potential sites, not a runtime activation claim.
 
 ### Ground action entries
 

@@ -1,6 +1,6 @@
 # Controller QOL Updates
 
-**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0 / plugin ABI 5**
+**1.4.0+rev.1 · by PyreFly · Windows x64 / D2RLoader 1.4.0 / plugin ABI 5**
 
 Controller item shortcuts, direct ground looting, menu navigation and optional
 right-stick skill aiming. This README covers the default button combinations,

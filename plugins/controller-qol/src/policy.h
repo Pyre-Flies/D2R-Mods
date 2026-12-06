@@ -105,10 +105,6 @@ inline bool ModifierHeld(bool useL1, bool l1, bool l2) noexcept {
 inline bool RecoverControllerLabels(bool active,bool controller,bool eligible,int filtered,int displayed) noexcept {
     return active && controller && eligible && filtered==1 && displayed==0;
 }
-inline bool LockFilteredLabels(bool enabled, bool l1Mode, bool hooksReady,
-                               bool inGame, bool controllerMode, unsigned channel) noexcept {
-    return enabled && l1Mode && hooksReady && inGame && controllerMode && channel == 0;
-}
 inline bool ConsumeTabLeft(bool enabled, bool l2, bool controllerBegin,
                            bool tabSwitchEnabled, unsigned action,
                            unsigned left, unsigned right) noexcept {

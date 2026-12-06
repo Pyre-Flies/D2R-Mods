@@ -42,17 +42,13 @@ using TabMessageFn=void(__fastcall*)(void*,void*);
 TabMessageFn originalTabMessage=nullptr;
 uintptr_t core=0;
 bool nativeVerified=false;
-using LabelActionFn=void(__fastcall*)(unsigned char);
-using LabelSetFn=void(__fastcall*)(unsigned char,bool);
 using RefreshLabelsFn=void(__fastcall*)();
 using InGameFn=bool(__cdecl*)() noexcept;
-LabelActionFn originalLabelPress=nullptr,originalLabelRelease=nullptr;
 InGameFn isInGame=nullptr;
-bool labelHooks=false;
+bool labelRefreshReady=false;
 bool labelRecoveryReady=false,labelRecoveryQueued=false;
 ULONGLONG lastLabelCheck=0;
 bool labelRefreshNeeded=true;
-uint64_t labelPressBlocked=0,labelReleaseBlocked=0,labelEnforced=0;
 thread_local bool updatingLabels=false;
 int ReadFilteredLabelState() noexcept {
     __try {
@@ -62,10 +58,6 @@ int ReadFilteredLabelState() noexcept {
         if(count!=2 || !states || states[0]>1 || states[1]>1) return -1;
         return states[0];
     } __except(EXCEPTION_EXECUTE_HANDLER) {return -1;}
-}
-bool LabelLockActive(unsigned channel=0) noexcept {
-    return ctx && Probe::LockFilteredLabels(enabled,useL1,labelHooks,
-        isInGame && isInGame(),ControllerQoL::IsControllerUiActive(),channel);
 }
 bool ControllerLabelsStale() noexcept {
     if(!ctx || !labelRecoveryReady)return false;
@@ -83,42 +75,18 @@ bool ControllerLabelsStale() noexcept {
         return render && Probe::RecoverControllerLabels(true,true,true,ReadFilteredLabelState(),render[0x1f60]);
     } __except(EXCEPTION_EXECUTE_HANDLER) {labelRecoveryReady=false;return false;}
 }
-bool EnsureLabels() noexcept {
-    if(updatingLabels) return false;
-    if(!LabelLockActive()) {labelRefreshNeeded=true;return false;}
+bool RefreshVisibleLabels() noexcept {
+    if(updatingLabels || !ctx || !labelRefreshReady) return false;
     int value=ReadFilteredLabelState();
     if(value<0) return false;
-    if(value==0 || labelRefreshNeeded) {
-        updatingLabels=true;
-        labelRefreshNeeded=false;
-        reinterpret_cast<LabelSetFn>(ctx->exeBase+0x1fae90)(0,true);
-        reinterpret_cast<RefreshLabelsFn>(ctx->exeBase+0xce450)();
-        updatingLabels=false;
-        ++labelEnforced;
-        if(ctx && trace) {
-            ctx->LogInfo("[QOL/Labels] Filtered-label state set ON through native setter/refresh. Unfiltered state untouched.");
-        }
-    }
+    if(value==0 || !labelRefreshNeeded) return value==1;
+    updatingLabels=true;
+    labelRefreshNeeded=false;
+    reinterpret_cast<RefreshLabelsFn>(ctx->exeBase+0xce450)();
+    updatingLabels=false;
+    if(trace) ctx->LogInfo("[QOL/Labels] Refreshed visible ground labels; native Show Items state untouched.");
     return true;
 }
-void HandleLabelAction(unsigned char channel,bool press) noexcept {
-    bool block=false;
-    {
-        std::lock_guard lock(stateMutex);
-        block=LabelLockActive(channel) && EnsureLabels();
-        if(block) {
-            if(press) ++labelPressBlocked; else ++labelReleaseBlocked;
-            if(ctx && trace) {
-                ctx->LogInfo(press?"[QOL/Labels] CONSUME filtered-label PRESS; labels remain ON.":
-                    "[QOL/Labels] CONSUME filtered-label RELEASE; labels remain ON.");
-            }
-        }
-    }
-    auto original=press?originalLabelPress:originalLabelRelease;
-    if(!block && original) original(channel);
-}
-void __fastcall HookLabelPress(unsigned char channel) noexcept {HandleLabelAction(channel,true);}
-void __fastcall HookLabelRelease(unsigned char channel) noexcept {HandleLabelAction(channel,false);}
 bool CheckLabelSignatures(uintptr_t base) noexcept {
     __try {
         for(const auto& sig:LabelSignatures)
@@ -126,21 +94,16 @@ bool CheckLabelSignatures(uintptr_t base) noexcept {
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
-void InstallLabelHooks() noexcept {
+void InstallLabelRecovery() noexcept {
     isInGame=reinterpret_cast<InGameFn>(GetProcAddress(reinterpret_cast<HMODULE>(core),"IsInGame"));
-    if(!isInGame || !CheckLabelSignatures(ctx->exeBase)) {
-        ctx->LogWarn("[QOL/Labels] Label hooks disabled: binary guards or IsInGame export unavailable; fail open.");return;
-    }
-    bool press=ctx->InstallInlineHook<LabelActionFn>(0xc66a0,LabelBytes0,19,&HookLabelPress,&originalLabelPress);
-    bool release=ctx->InstallInlineHook<LabelActionFn>(0xc6e90,LabelBytes1,20,&HookLabelRelease,&originalLabelRelease);
-    labelHooks=press && release;
-    labelRecoveryReady=labelHooks;
+    labelRefreshReady=ctx->CheckExpectedBytes(0xce450,LabelRefreshBytes,sizeof(LabelRefreshBytes));
+    labelRecoveryReady=isInGame && CheckLabelSignatures(ctx->exeBase);
     for(const auto& sig:LabelRecoverySignatures)
         if(!ctx->CheckExpectedBytes(sig.rva,sig.bytes,sig.size))labelRecoveryReady=false;
+    ctx->LogInfo(labelRefreshReady?"[QOL/Labels] Visible-label refresh enabled; Show Items and /nopickup stay native.":
+        "[QOL/Labels] Label refresh guard mismatch; native Show Items remains authoritative.");
     ctx->LogInfo(labelRecoveryReady?"[QOL/Labels] Guarded controller display recovery enabled.":
-        "[QOL/Labels] Controller display recovery unavailable; existing label hooks retained.");
-    ctx->LogInfo(labelHooks?"[QOL/Labels] Label press/release hooks installed via SDK. Controller mode locks FILTERED labels ON; keyboard label actions pass through.":
-        "[QOL/Labels] Label hook installation incomplete; both callbacks pass through.");
+        "[QOL/Labels] Controller display recovery unavailable; fail open.");
 }
 
 using MenuMessageFn=void(__fastcall*)(void*,void*);
@@ -746,7 +709,7 @@ auto OnMessage(const D2RL::PluginContext*,const D2RL::SharedEvents::UiMessageEve
     using A=D2RL::SharedEvents::UiMessageAction;
     if(!ctx || !event || event->structSize<D2RL::SharedEvents::UiMessageEventRequiredSize) return A::Continue;
     ++messages;
-    EnsureLabels(); // Shared UI callback runs on the game thread; never enforce from load/console threads.
+    RefreshVisibleLabels(); // Shared UI callback runs on the game thread; only refresh labels the game already shows.
     Raw raw=ReadRaw(); LogRaw(raw);
     std::string_view target=event->target?event->target:"", command=event->command?event->command:"";
     if(target=="PanelManager" && event->text) {
@@ -829,9 +792,8 @@ auto Command(D2R::Game::Client*,const D2RL::ConsoleCommandContext* cmd,void*) no
             static_cast<unsigned long long>(controllerMessages),static_cast<unsigned long long>(relevantMessages),static_cast<unsigned long long>(l2Samples),
             nativeHookInstalled,static_cast<unsigned long long>(nativeCalls),static_cast<unsigned long long>(nativeControllerCalls),static_cast<unsigned long long>(nativeBlocked));
         ctx->WriteConsoleMessage(line);ctx->LogInfo(line);
-        std::snprintf(line,sizeof(line),"[QOL/Labels] labelHooks=%d pressBlocked=%llu releaseBlocked=%llu enforced=%llu labels=%d",
-            labelHooks,static_cast<unsigned long long>(labelPressBlocked),static_cast<unsigned long long>(labelReleaseBlocked),
-            static_cast<unsigned long long>(labelEnforced),ctx && labelHooks?ReadFilteredLabelState():-1);
+        std::snprintf(line,sizeof(line),"[QOL/Labels] refreshReady=%d recoveryReady=%d labels=%d",
+            labelRefreshReady,labelRecoveryReady,ctx?ReadFilteredLabelState():-1);
         ctx->WriteConsoleMessage(line);ctx->LogInfo(line);
         std::snprintf(line,sizeof(line),"[QOL/Menu] menuHook=%d remap=%d dedicatedPanels=%u translated=%llu bumpersBlocked=%llu",
             menuHook,enabled && useL1 && menuRemap,dedicatedPanels,static_cast<unsigned long long>(menuTranslated),static_cast<unsigned long long>(menuBumpersBlocked));
@@ -860,6 +822,7 @@ void Cleanup() noexcept {
         if(tooltipHandle && events->unregisterItemTooltipListener) events->unregisterItemTooltipListener(ctx,tooltipHandle);
     }
     uiHandle=tooltipHandle=0;
+    labelRefreshReady=false;
     labelRecoveryReady=false;
     ctx=nullptr;events=nullptr;
 }
@@ -890,7 +853,7 @@ bool QolNavigation::Initialize(const D2RL::PluginContext* context,bool featureEn
         ctx->LogWarn("[QOL/Input] Tooltip sampling unavailable; UI/console sampling remains enabled.");
     // The root plugin registers /qol, including reload when native admission fails.
     InstallNativeHook();
-    InstallLabelHooks();
+    InstallLabelRecovery();
     InstallMenuHook();
     InstallSkillsHook();
     InstallFilterReorderHook();
@@ -902,8 +865,8 @@ bool QolNavigation::Initialize(const D2RL::PluginContext* context,bool featureEn
     QolNativeRanges::Enable(enabled && useL1 && menuRemap && menuHook);
     // These hooks touch guarded D2R.exe code, not private D2RCore addresses.
     QolGlyphs::Initialize(ctx,menuHook && nativeHookInstalled && skillsHook);
-    ctx->LogInfo("[QOL/Input] v1.4.0+rev.0 loaded. Native hook uses D2RLoader SDK only; no MinHook. Item actions are integrated in this QOL DLL.");
-    ctx->LogInfo(useL1?"[QOL/Labels] L1 mode: filtered labels always ON, label press/release suppressed, main pages use triggers; Quest/Skill sub-tabs use bumpers.":nativeMode?"[QOL/Input] NATIVE mode: only the tab widget's configured left action is consumed while the selected modifier is active. Late SelectTab filtering is OFF.":"[QOL/Input] Legacy UI filtering selected. Production mode uses L1.");
+    ctx->LogInfo("[QOL/Input] v1.4.0+rev.1 loaded. Native hook uses D2RLoader SDK only; no MinHook. Item actions are integrated in this QOL DLL.");
+    ctx->LogInfo(useL1?"[QOL/Labels] L1 mode: ground labels follow native Show Items, main pages use triggers; Quest/Skill sub-tabs use bumpers.":nativeMode?"[QOL/Input] NATIVE mode: only the tab widget's configured left action is consumed while the selected modifier is active. Late SelectTab filtering is OFF.":"[QOL/Input] Legacy UI filtering selected. Production mode uses L1.");
     ctx->LogInfo(nativeVerified?"[QOL/Input] Exact D2RCore hash matched; native raw-state reader enabled.":"[QOL/Input] Historical action-name bridge disabled for this core; navigation uses the selected controller input provider.");
     return true;
 }
@@ -919,13 +882,13 @@ void QolNavigation::Shutdown() noexcept {
     Cleanup();
 }
 
-// Called only by the item module's game-thread tasks. Retain the existing
-// binary guards and filtered-label policy; never toggle the unfiltered channel.
+// Called only by the item module's game-thread tasks. Refresh labels only while
+// the game's own Show Items state keeps them visible.
 void QolNavigation::RefreshGroundLabels() noexcept {
     std::lock_guard lock(stateMutex);
-    if (!LabelLockActive() || updatingLabels) return;
+    if (updatingLabels) return;
     labelRefreshNeeded=true;
-    EnsureLabels();
+    RefreshVisibleLabels();
 }
 void QolNavigation::GetGlyphModes(bool& primary,bool& secondary) noexcept {
     std::lock_guard lock(stateMutex);
@@ -971,24 +934,22 @@ void QolNavigation::PumpLabels(const D2RL::PluginContext* context,const D2RL::Th
         labelRecoveryQueued=false;
         if(!ctx || ctx!=owner || updatingLabels)return;
         PublishGroundInput();
-        // Re-entering controller mode must restore its labels even if Alt last
-        // left them OFF. In keyboard mode EnsureLabels only marks refresh dirty.
-        const bool ensured=EnsureLabels();
+        const bool refreshed=RefreshVisibleLabels();
         if(trace) {
             static ULONGLONG lastReport=0;
             const auto now=GetTickCount64();
             if(now-lastReport>=5000) {
                 lastReport=now;
                 char message[192];
-                std::snprintf(message,sizeof(message),"[QOL/RemoteTrace] labels uiCallback=1 inGame=%d controllerUi=%d filteredState=%d ensured=%d recoveryReady=%d",
-                    isInGame && isInGame(),ControllerQoL::IsControllerUiActive(),ReadFilteredLabelState(),ensured,labelRecoveryReady);
+                std::snprintf(message,sizeof(message),"[QOL/RemoteTrace] labels uiCallback=1 inGame=%d controllerUi=%d showItems=%d refreshed=%d recoveryReady=%d",
+                    isInGame && isInGame(),ControllerQoL::IsControllerUiActive(),ReadFilteredLabelState(),refreshed,labelRecoveryReady);
                 ctx->LogInfo(message);
             }
         }
-        if(!ensured)return;
+        if(!refreshed)return;
         if(ControllerLabelsStale()) {
             labelRefreshNeeded=true;
-            EnsureLabels();
+            RefreshVisibleLabels();
             if(trace)ctx->LogInfo("[QOL/Labels] Recovered stale controller display flag through native refresh.");
         }
     },nullptr)!=D2RL::Threads::Result::Success)labelRecoveryQueued=false;

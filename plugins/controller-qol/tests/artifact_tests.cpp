@@ -11,7 +11,7 @@ static void check(bool ok,const char* message) {
     if(!ok) {std::fprintf(stderr,"FAIL: %s (Win32=%lu)\n",message,GetLastError());std::exit(1);}
 }
 int main(int argc,char** argv) {
-    constexpr const char* ExpectedVersion = "1.4.0+rev.0";
+    constexpr const char* ExpectedVersion = "1.4.0+rev.1";
     check(argc==2 || argc==3,"DLL path (and optional expected version) required");
     const char* expectedVersion = (argc==3) ? argv[2] : ExpectedVersion;
     HMODULE dll=LoadLibraryExA(argv[1],nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
