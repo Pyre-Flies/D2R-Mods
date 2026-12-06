@@ -10,7 +10,7 @@ Download individual runtime ZIPs from the
 
 | Plugin | Version | What it adds |
 | --- | --- | --- |
-| [Controller QOL Updates](plugins/controller-qol/README.md) | `1.4.0+rev.0` | Controller item shortcuts, direct ground looting, menu navigation, and right-stick skill aiming. |
+| [Controller QOL Updates](plugins/controller-qol/README.md) | `1.4.0+rev.1` | Controller item shortcuts, direct ground looting, menu navigation, and right-stick skill aiming. |
 | [Pyre Performance Optimizations](plugins/pyre-perf/README.md) | `1.4.0+rev.0` | High-density combat and projectile frame-pacing optimizations across damage stat caching, `NextDelay`, client sound/VFX budgeting, collide size caching, and aura/AI room scans. |
 | [Pyre Loot Filter](plugins/pyre-lootfilter/README.md) | `1.4.0+rev.0` | Clean-room native `filter.json` (v1/v2/v3) ground loot filter with custom label colors, stack prefixes, drop sounds, minimap icons, mouse pickup guard, and Controller QOL visibility interop. |
 | [Pyre Stash Search](plugins/pyre-stashsearch/README.md) | `1.4.0+rev.0` | Instant cross-page Personal and Shared Stash search with boolean operators, stat shorthands, active-page item highlighting, and an expandable Side Tab Flyout with custom tab names. |
