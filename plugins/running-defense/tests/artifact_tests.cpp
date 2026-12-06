@@ -63,12 +63,12 @@ int wmain(int argc, wchar_t** argv) {
         VS_FIXEDFILEINFO fixed{};
         std::memcpy(&fixed, versionData + offset, sizeof(fixed));
         if (fixed.dwSignature != 0xFEEF04BD || fixed.dwStrucVersion != 0x10000) continue;
-        versionMatches = fixed.dwFileVersionMS == 0x00010003 && fixed.dwFileVersionLS == 0x00010001 &&
+        versionMatches = fixed.dwFileVersionMS == 0x00010004 && fixed.dwFileVersionLS == 0x00000000 &&
                          fixed.dwProductVersionMS == fixed.dwFileVersionMS &&
                          fixed.dwProductVersionLS == fixed.dwFileVersionLS;
         break;
     }
-    Check(versionMatches, "Windows file/product resources identify 1.3.1.1");
+    Check(versionMatches, "Windows file/product resources identify 1.4.0.0");
 
     HRSRC config = FindResourceW(resources, MAKEINTRESOURCEW(D2RL_PLUGIN_CONFIG_RESOURCE_ID), RT_RCDATA);
     Check(config != nullptr && SizeofResource(resources, config) > 0 && SizeofResource(resources, config) <= 1024 * 1024,
@@ -102,7 +102,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto* info = getInfo();
     Check(info != nullptr && info->infoSize == D2RL::PluginInfoSize && info->abiVersion == manifestAbi,
         "metadata layout and ABI match manifest");
-    Check(std::strcmp(info->id, "running-defense") == 0 && std::strcmp(info->version, "1.3.1+rev.1") == 0 &&
+    Check(std::strcmp(info->id, "running-defense") == 0 && std::strcmp(info->version, "1.4.0+rev.0") == 0 &&
           D2RL::HasValidPluginRole(info->flags),
         "plugin identity, version, and role are valid");
     Check((info->flags & D2RL::PluginFlags::NativeHooks) != D2RL::PluginFlags::None,

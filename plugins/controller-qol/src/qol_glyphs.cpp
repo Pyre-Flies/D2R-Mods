@@ -116,6 +116,29 @@ void DrawScoped(void* widget,Hint hint,bool header) {
         if(saveLabel)std::memcpy(currentHeaderLabel,previousLabel,sizeof(previousLabel));
     }
 }
+bool HasLegendScrollParent(void* widget) noexcept {
+    __try {
+        if(!context || !widget)return false;
+        const auto legend=*reinterpret_cast<const uintptr_t*>(reinterpret_cast<uintptr_t>(widget)+0x30);
+        return legend && *reinterpret_cast<const uintptr_t*>(legend)==context->exeBase+0x1d76550;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+}
+void LogUnmatchedLegendOnce(const std::string_view* views,size_t count) noexcept {
+    static std::atomic<bool> loggedUnmatchedLegend{false};
+    if(!context || loggedUnmatchedLegend.exchange(true)) return;
+    char chain[256]{};
+    size_t pos=0;
+    for(size_t i=0;i<count && pos+4<sizeof(chain);++i) {
+        const int n=std::snprintf(chain+pos,sizeof(chain)-pos,"%s%.*s",i?"/":"",static_cast<int>(views[i].size()),views[i].data());
+        if(n<=0) break;
+        const size_t step=static_cast<size_t>(n);
+        if(pos+step>=sizeof(chain)) { pos=sizeof(chain)-1; break; }
+        pos+=step;
+    }
+    char message[320]{};
+    std::snprintf(message,sizeof(message),"[QOL/Glyphs] Unmatched ButtonLegendScrollWidget ancestry: %s",chain);
+    context->LogWarn(message);
+}
 void __fastcall HookWidget(void* widget) {
     auto hint=Hint::None;
     bool header=false;
@@ -124,6 +147,9 @@ void __fastcall HookWidget(void* widget) {
         std::string_view views[12];
         size_t count=ReadNames(widget,names,views);
         header=measureText && QolHeaderPolicy::Scope(views,count) && ControllerQoL::IsControllerUiActive();
+        if(!header && count>=2 && ControllerQoL::IsControllerUiActive() && HasLegendScrollParent(widget)) {
+            LogUnmatchedLegendOnce(views,count);
+        }
         if(QolGlyphPolicy::Classify(views,count,true,true,true,true,true,true,true)!=Hint::None) {
             bool primary=false,secondary=false;
             QolNavigation::GetGlyphModes(primary,secondary);

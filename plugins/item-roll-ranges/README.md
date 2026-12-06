@@ -1,6 +1,6 @@
 # Item Roll Ranges
 
-**1.3.1+rev.61 · by PyreFly**
+**1.4.0+rev.0 · by PyreFly**
 
 Shows possible modifier rolls and their sources beside the item's actual
 values. Ranges use the active game's definitions, including supported modded

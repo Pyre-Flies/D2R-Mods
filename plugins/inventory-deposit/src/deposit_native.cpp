@@ -52,11 +52,30 @@ void Disable(const char* reason) noexcept {
 
 // Mirror client_transfer.cpp::Guard, including the full transfer bodies and
 // provider redirection contracts. None of these are new native discoveries.
-bool Guard() noexcept {
+bool Guard(const char** failureReason = nullptr, uintptr_t* failedRva = nullptr) noexcept {
+    auto fail = [&](const char* reason, uintptr_t rva = 0) noexcept {
+        if (failureReason) *failureReason = reason;
+        if (failedRva) *failedRva = rva;
+        return false;
+    };
     if (!pluginContext || !pluginContext->exeBase || !coreBase ||
-        reinterpret_cast<uintptr_t>(GetModuleHandleW(L"D2RCore.dll")) != coreBase) return false;
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(L"D2RCore.dll")) != coreBase) {
+        return fail("context-or-core-handle");
+    }
     for (const auto& site : QolClientTransfer::Profile::Sites) {
-        if (!QolItemCode::Check(pluginContext, site.rva, site.bytes, site.size)) return false;
+        if (site.rva == 0x15f8b0) {
+            char transferDiag[256]{};
+            if (!QolClientTransfer::Profile::MatchesTransfer(
+                    pluginContext->exeBase, coreBase,
+                    failureReason ? transferDiag : nullptr, failureReason ? sizeof(transferDiag) : 0)) {
+                if (failureReason && transferDiag[0]) {
+                    D2RL::LogWarnF(pluginContext, "[InventoryDeposit] MatchesTransfer detail: %s", transferDiag);
+                }
+                return fail("MatchesTransfer", site.rva);
+            }
+        } else if (!QolItemCode::Check(pluginContext, site.rva, site.bytes, site.size)) {
+            return fail("ProfileSite", site.rva);
+        }
     }
     using namespace QolBelt::Signatures;
     using namespace QolNativeIdentifyProfile;
@@ -75,23 +94,45 @@ bool Guard() noexcept {
         {0x2ef880, SharedOwnerIdBytes, sizeof(SharedOwnerIdBytes)},
     };
     for (const auto& site : helpers) {
-        if (!QolItemCode::Check(pluginContext, site.rva, site.bytes, site.size)) return false;
+        if (!QolItemCode::Check(pluginContext, site.rva, site.bytes, site.size)) {
+            return fail("HelperSite", site.rva);
+        }
     }
-    return QolShared::ValidateOwner(pluginContext->exeBase) &&
-        QolClientRequest::Guard(pluginContext->exeBase, coreBase);
+    char ownerDiag[192]{};
+    if (!QolShared::ValidateOwner(pluginContext->exeBase, failureReason ? ownerDiag : nullptr, failureReason ? sizeof(ownerDiag) : 0)) {
+        if (failureReason && ownerDiag[0]) {
+            D2RL::LogWarnF(pluginContext, "[InventoryDeposit] ValidateOwner detail: %s", ownerDiag);
+        }
+        return fail("ValidateOwner", 0x2ef880);
+    }
+    if (!QolClientRequest::Guard(pluginContext->exeBase, coreBase, failureReason)) return false;
+    return true;
 }
 
-bool DepositGuard() noexcept {
+bool DepositGuard(const char** failureReason = nullptr, uintptr_t* failedRva = nullptr) noexcept {
     using namespace QolMaterials::Signatures;
-    return QolItemCode::Check(pluginContext, 0x15a0b0, QolStorageProfile::DepositEligible, sizeof(QolStorageProfile::DepositEligible)) &&
-        QolItemCode::Check(pluginContext, 0x46da50, CurrentOwner, sizeof(CurrentOwner)) &&
-        QolItemCode::Check(pluginContext, 0x46d8f0, FindCounter, sizeof(FindCounter)) &&
-        QolItemCode::Check(pluginContext, 0x46d9a0, HasCounter, sizeof(HasCounter)) &&
-        QolItemCode::Check(pluginContext, 0x3351b0, HasUnitState, sizeof(HasUnitState)) &&
-        QolItemCode::Check(pluginContext, 0x23b980, PreviousSeason, sizeof(PreviousSeason)) &&
-        QolItemCode::Check(pluginContext, 0x1a0780, FinishInteraction, sizeof(FinishInteraction)) &&
-        MatchAddress(coreBase + D2R::Native::CoreGetMaterialsLimitRva, CoreMaterialsLimit, sizeof(CoreMaterialsLimit)) &&
-        MatchAddress(coreBase + D2R::Native::CoreGetCounterFullStatusRva, CoreCounterFull, sizeof(CoreCounterFull));
+    const QolClientTransfer::Profile::Site sites[] = {
+        {0x15a0b0, QolStorageProfile::DepositEligible, sizeof(QolStorageProfile::DepositEligible)},
+        {0x46da50, CurrentOwner, sizeof(CurrentOwner)},
+        {0x46d8f0, FindCounter, sizeof(FindCounter)},
+        {0x46d9a0, HasCounter, sizeof(HasCounter)},
+        {0x3351b0, HasUnitState, sizeof(HasUnitState)},
+        {0x23b980, PreviousSeason, sizeof(PreviousSeason)},
+        {0x1a0780, FinishInteraction, sizeof(FinishInteraction)},
+    };
+    for (const auto& site : sites) {
+        if (!QolItemCode::Check(pluginContext, site.rva, site.bytes, site.size)) {
+            if (failureReason) *failureReason = "DepositSite";
+            if (failedRva) *failedRva = site.rva;
+            return false;
+        }
+    }
+    if (!MatchAddress(coreBase + D2R::Native::CoreGetCounterFullStatusRva, CoreCounterFull, sizeof(CoreCounterFull))) {
+        if (failureReason) *failureReason = "CoreCounterFull";
+        if (failedRva) *failedRva = D2R::Native::CoreGetCounterFullStatusRva;
+        return false;
+    }
+    return true;
 }
 
 bool ProfileAvailable() noexcept {
@@ -171,10 +212,11 @@ uint32_t SelectedTabGuarded(const D2RL::PluginContext* context) noexcept {
     }
 }
 
-bool AdmissionGuarded() noexcept {
+bool AdmissionGuarded(const char** failureReason = nullptr, uintptr_t* failedRva = nullptr) noexcept {
     __try {
-        return Guard() && DepositGuard();
+        return Guard(failureReason, failedRva) && DepositGuard(failureReason, failedRva);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (failureReason) *failureReason = "exception";
         return false;
     }
 }
@@ -244,7 +286,15 @@ bool Initialize(const D2RL::PluginContext* context) noexcept {
     }
     const auto core = GetModuleHandleW(L"D2RCore.dll");
     coreBase = reinterpret_cast<uintptr_t>(core);
-    if (!QolCore::VerifyFileHash(core, QolNativeProfile::CoreHash) || !AdmissionGuarded()) {
+    if (!QolCore::VerifyFileHash(core, QolNativeProfile::CoreHash)) {
+        Disable("[InventoryDeposit] D2RCore.dll SHA-256 mismatch; deposit disabled.");
+        return false;
+    }
+    const char* failureReason{};
+    uintptr_t failedRva{};
+    if (!AdmissionGuarded(&failureReason, &failedRva)) {
+        D2RL::LogWarnF(context, "[InventoryDeposit] Deposit profile rejected at %s (0x%llX); deposit disabled.",
+            failureReason ? failureReason : "unknown", static_cast<unsigned long long>(failedRva));
         Disable("[InventoryDeposit] Existing deposit profile rejected; deposit disabled.");
         return false;
     }

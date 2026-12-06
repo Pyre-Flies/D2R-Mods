@@ -21,7 +21,7 @@
 namespace {
 constexpr D2RL::PluginInfo Info{
     .infoSize=D2RL::PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,
-    .id="inventory-deposit",.name="Inventory Deposit",.version="1.3.1+rev.16",
+    .id="inventory-deposit",.name="Inventory Deposit",.version="1.4.0+rev.0",
     .author="PyreFly",.description="Deposit eligible inventory items into advanced stash storage from a mouse button.",
     .flags=D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
 };
@@ -33,6 +33,14 @@ std::mutex wakeMutex;
 std::condition_variable wake;
 std::mutex commandMutex;
 const D2RL::PluginContext* activeContext{};
+const D2RL::ChatCommandService* chatService{};
+bool sdkChatRegistered{};
+thread_local const D2RL::PluginContext* chatReplyCtx{};
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* ctx) noexcept : previous(chatReplyCtx) { chatReplyCtx = ctx; }
+    ~ChatReplyScope() { chatReplyCtx = previous; }
+};
 D2RLChat::NativeCommands chatCommands;
 #if INVENTORY_DEPOSIT_HAS_SETTINGS_LIB
 D2RLSettings::Toggle rejuvDepositSetting;
@@ -58,6 +66,9 @@ void SyncRejuvDepositSetting(bool value) noexcept {
 #endif
 
 void Reply(const char* text,bool warning=false) noexcept {
+    if(chatReplyCtx && chatService && chatService->reply && text) {
+        (void)chatService->reply(chatReplyCtx, text);
+    }
     if(!activeContext)return;
     activeContext->WriteConsoleMessage(text,warning?D2RL::ConsoleMessageKind::Warning:D2RL::ConsoleMessageKind::Output);
     if(warning)activeContext->LogWarn(text);
@@ -138,10 +149,20 @@ void OnNativeChatHelp(const char*,void*) noexcept {
     Reply(InventoryDeposit::CommandHelp);
 }
 
+void __cdecl OnSdkChatCommand(const D2RL::PluginContext* callCtx,const char* args,void*) noexcept {
+    const ChatReplyScope replyScope(callCtx ? callCtx : activeContext);
+    OnNativeChatCommand(args,nullptr);
+}
+
 void Stop() noexcept {
 #if INVENTORY_DEPOSIT_HAS_SETTINGS_LIB
     rejuvDepositSetting.Shutdown();
 #endif
+    if(activeContext && chatService && sdkChatRegistered && chatService->unregisterCommand) {
+        (void)chatService->unregisterCommand(activeContext,"autodeposit");
+    }
+    sdkChatRegistered=false;
+    chatService=nullptr;
     chatCommands.Stop();
     running.store(false);wake.notify_all();
     if(worker.joinable())worker.join();
@@ -223,7 +244,16 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         context->LogWarn("[InventoryDeposit] Console command registration unavailable; Deposit All UI remains active.");
     }
     try {
-        if(!chatCommands.Start(context) ||
+        const D2RL::ChatCommandService* queried{};
+        const bool sdkRegistered=(context->QueryService(&queried)==D2RL::ServiceQueryResult::Success &&
+            D2RL::HasChatCommandServiceField(queried,D2RL::ChatCommandServiceRequiredSize) &&
+            queried->registerCommand &&
+            queried->registerCommand(context,"autodeposit",OnSdkChatCommand,nullptr)==D2RL::ChatCommands::Result::Success);
+        if(sdkRegistered) {
+            chatService=queried;
+            sdkChatRegistered=true;
+            context->LogInfo("[InventoryDeposit] Registered /autodeposit via SDK ChatCommandService.");
+        } else if(!chatCommands.Start(context) ||
            !chatCommands.Register("autodeposit",OnNativeChatCommand,nullptr,InventoryDeposit::CommandHelp,OnNativeChatHelp)) {
             context->LogWarn("[InventoryDeposit] Native chat command (/autodeposit) unavailable; console command remains active.");
         }
@@ -244,8 +274,8 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         });
     } catch(...) {Stop();context->LogWarn("[InventoryDeposit] UI refresh worker unavailable; plugin disabled.");return false;}
     context->LogInfo(settings.anchorToGold
-        ? "[InventoryDeposit] 1.3.1+rev.16 loaded; embedded artwork, gold-relative placement (button_x/button_y reserved for manual mode)."
-        : "[InventoryDeposit] 1.3.1+rev.16 loaded; embedded artwork, manual fixed panel-local placement.");
+        ? "[InventoryDeposit] 1.4.0+rev.0 loaded; embedded artwork, gold-relative placement (button_x/button_y reserved for manual mode)."
+        : "[InventoryDeposit] 1.4.0+rev.0 loaded; embedded artwork, manual fixed panel-local placement.");
     return true;
 }
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {Stop();}

@@ -1,11 +1,13 @@
 #pragma once
 #include "expansion_profile.h"
+#include "native_guard.h"
 #include "startup.h"
 #include "hash.h"
 #include <D2RLPlugin/api.h>
 #include <D2RLPlugin/mutations.h>
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -84,6 +86,103 @@ inline bool CopyBridges(uintptr_t destination, int64_t delta) noexcept {
 inline bool Read(uintptr_t address, void* output, size_t size) noexcept {
     SIZE_T copied{};
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), output, size, &copied) && copied == size;
+}
+
+using NativeGuard::TryReadByte;
+using NativeGuard::TryReadBytes;
+using NativeGuard::FormatHex8;
+using NativeGuard::FindFirstDiff;
+using NativeGuard::IsCodeGuard;
+using NativeGuard::IsCallToRva;
+
+inline bool CheckGuardAllowingMahoCalls(
+    const D2RL::PluginContext* ctx,
+    const ExpansionProfile::Guard& guard,
+    size_t& outFailOffset) noexcept
+{
+    return NativeGuard::CheckGuardAllowingMahoCalls(
+        ctx,
+        guard.rva,
+        guard.bytes,
+        guard.size,
+        outFailOffset,
+        NativeGuard::IsCodeGuard(guard.rva));
+}
+
+inline bool VerifyAndResolvePatchExpected(
+    const D2RL::PluginContext* ctx,
+    const ExpansionProfile::Patch& patch,
+    std::array<unsigned char, 32>& outExpected,
+    size_t& outDiffOffset,
+    unsigned char (&outGot)[8],
+    size_t& outDumpLen,
+    bool verifyWithLoader) noexcept
+{
+    outExpected.fill(0);
+    outDiffOffset = 0;
+    outDumpLen = 0;
+    if (!ctx || !ctx->exeBase || patch.size == 0 || patch.size > outExpected.size()) {
+        return false;
+    }
+
+    unsigned char live[32]{};
+    if (!TryReadBytes(ctx->exeBase + patch.rva, live, patch.size)) {
+        return false;
+    }
+
+    if (std::memcmp(live, patch.expected, patch.size) == 0) {
+        std::memcpy(outExpected.data(), patch.expected, patch.size);
+        if (verifyWithLoader && !ctx->CheckExpectedBytes(patch.rva, outExpected.data(), patch.size)) {
+            return false;
+        }
+        return true;
+    }
+
+    if (IsCodeGuard(patch.rva)) {
+        for (size_t callOff = 0; callOff + 5 <= patch.size; ++callOff) {
+            if (patch.expected[callOff] != 0xE8) {
+                continue;
+            }
+            const bool validBoundary = (callOff == 0) || (callOff == 3 && patch.expected[0] == 0x8D);
+            if (!validBoundary) {
+                continue;
+            }
+            bool surroundingMatch = true;
+            for (size_t k = 0; k < patch.size; ++k) {
+                if (k >= callOff + 1 && k < callOff + 5) {
+                    continue;
+                }
+                if (live[k] != patch.expected[k]) {
+                    surroundingMatch = false;
+                    break;
+                }
+            }
+            if (!surroundingMatch) {
+                continue;
+            }
+            int32_t liveRel32{};
+            std::memcpy(&liveRel32, live + callOff + 1, 4);
+            const int64_t liveTarget = static_cast<int64_t>(patch.rva + callOff + 5) + static_cast<int64_t>(liveRel32);
+            if (liveTarget >= 0x3E00000 && liveTarget < 0x4000000) {
+                std::memcpy(outExpected.data(), live, patch.size);
+                if (verifyWithLoader && !ctx->CheckExpectedBytes(patch.rva, outExpected.data(), patch.size)) {
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+
+    for (size_t k = 0; k < patch.size; ++k) {
+        if (live[k] != patch.expected[k]) {
+            outDiffOffset = k;
+            const size_t avail = (std::min)(static_cast<size_t>(patch.size) - k, size_t{8});
+            std::memcpy(outGot, live + k, avail);
+            outDumpLen = avail;
+            break;
+        }
+    }
+    return false;
 }
 
 inline bool Initial(const D2RL::PluginContext* ctx) noexcept {
@@ -220,11 +319,23 @@ Publication Publish(
     if (service->beginTransaction(ctx, &transaction) != Result::Success || !transaction) return Publication::Refused;
     for (const auto& patch : ExpansionProfile::Patches) {
         std::array<unsigned char, 32> bytes{};
+        std::array<unsigned char, 32> resolvedExpected{};
+        const unsigned char* expectedPtr = patch.expected;
+        if (ctx && ctx->exeBase) {
+            size_t diffOff = 0;
+            unsigned char dummyGot[8]{};
+            size_t dummyLen = 0;
+            if (!VerifyAndResolvePatchExpected(ctx, patch, resolvedExpected, diffOff, dummyGot, dummyLen, false)) {
+                service->cancelTransaction(ctx, transaction);
+                return Publication::Refused;
+            }
+            expectedPtr = resolvedExpected.data();
+        }
         OperationHandle operation{};
         const BytePatchRequest request{
             .structSize = BytePatchRequestSize,
             .rva = patch.rva,
-            .expected = patch.expected,
+            .expected = expectedPtr,
             .expectedSize = patch.size,
             .bytes = bytes.data(),
             .size = patch.size
@@ -254,6 +365,7 @@ inline bool Try(const D2RL::PluginContext* ctx, bool requested = true) noexcept 
     using namespace ExpansionProfile;
     using namespace D2RL::Mutations;
     if (!requested) return true;
+    if (!ctx || !ctx->exeBase) return true;
     try {
         wchar_t path[32768]{};
         const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(ctx->exeBase), path, 32768);
@@ -273,17 +385,66 @@ inline bool Try(const D2RL::PluginContext* ctx, bool requested = true) noexcept 
             ctx->LogWarn("Terrain expansion refused: atomic mutation service unavailable.");
             return true;
         }
-        for (const auto& guard : Guards) {
-            if (!ctx->CheckExpectedBytes(guard.rva, guard.bytes, static_cast<uint32_t>(guard.size))) {
-                D2RL::LogInfoF(ctx, "Terrain expansion refused: preserved witness 0x%llx.", static_cast<unsigned long long>(guard.rva));
-                return true;
+        size_t guardFailures = 0;
+        for (size_t gi = 0; gi < std::size(Guards); ++gi) {
+            const auto& guard = Guards[gi];
+            size_t diffOff = 0;
+            if (!CheckGuardAllowingMahoCalls(ctx, guard, diffOff)) {
+                ++guardFailures;
+                unsigned char liveDiff[8]{};
+                size_t dumpLen = 0;
+                const size_t avail = (diffOff < guard.size) ? (std::min)(guard.size - diffOff, size_t{8}) : 0;
+                if (avail > 0 && TryReadBytes(ctx->exeBase + guard.rva + diffOff, liveDiff, avail)) {
+                    dumpLen = avail;
+                }
+                char hexExp[24]{};
+                char hexGot[24]{};
+                FormatHex8(guard.bytes + diffOff, avail, hexExp);
+                if (dumpLen > 0) {
+                    FormatHex8(liveDiff, dumpLen, hexGot);
+                } else {
+                    std::snprintf(hexGot, sizeof(hexGot), "<unreadable>");
+                }
+                D2RL::LogInfoF(ctx, "Terrain expansion refused: guard[%zu] 0x%llx first_diff=+0x%zx (0x%llx) exp=%s got=%s.",
+                    gi,
+                    static_cast<unsigned long long>(guard.rva),
+                    diffOff,
+                    static_cast<unsigned long long>(guard.rva + diffOff),
+                    hexExp,
+                    hexGot);
             }
         }
-        for (const auto& patch : Patches) {
-            if (!ctx->CheckExpectedBytes(patch.rva, patch.expected, patch.size)) {
-                D2RL::LogInfoF(ctx, "Terrain expansion refused: patch witness 0x%llx.", static_cast<unsigned long long>(patch.rva));
-                return true;
+        size_t patchFailures = 0;
+        for (size_t pi = 0; pi < std::size(Patches); ++pi) {
+            const auto& patch = Patches[pi];
+            std::array<unsigned char, 32> resolvedExpected{};
+            size_t diffOff = 0;
+            unsigned char liveDiff[8]{};
+            size_t dumpLen = 0;
+            if (!VerifyAndResolvePatchExpected(ctx, patch, resolvedExpected, diffOff, liveDiff, dumpLen, true)) {
+                ++patchFailures;
+                char hexExp[24]{};
+                char hexGot[24]{};
+                const size_t expLen = (diffOff < patch.size) ? (std::min)(static_cast<size_t>(patch.size) - diffOff, size_t{8}) : 0;
+                FormatHex8(patch.expected + diffOff, expLen, hexExp);
+                if (dumpLen > 0) {
+                    FormatHex8(liveDiff, dumpLen, hexGot);
+                } else {
+                    std::snprintf(hexGot, sizeof(hexGot), "<unreadable>");
+                }
+                D2RL::LogInfoF(ctx, "Terrain expansion refused: patch[%zu] 0x%llx first_diff=+0x%zx (0x%llx) exp=%s got=%s.",
+                    pi,
+                    static_cast<unsigned long long>(patch.rva),
+                    diffOff,
+                    static_cast<unsigned long long>(patch.rva + diffOff),
+                    hexExp,
+                    hexGot);
             }
+        }
+        if (guardFailures > 0 || patchFailures > 0) {
+            D2RL::LogWarnF(ctx, "Terrain expansion refused: %zu guard(s) and %zu patch(es) failed verification; original profile retained.",
+                guardFailures, patchFailures);
+            return true;
         }
         std::string resolvedPrefix{};
         if (!OpenAndVerifyShaders(ctx, root, resolvedPrefix)) {

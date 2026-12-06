@@ -39,7 +39,7 @@ int wmain(int argc,wchar_t** argv) {
     const auto value=info();
     Check(value && value->infoSize==D2RL::PluginInfoSize && value->abiVersion==D2RL_PLUGIN_ABI_VERSION &&
         !std::strcmp(value->id,"day-night-cycle") && !std::strcmp(value->name,"Day Night Cycle") &&
-        !std::strcmp(value->version,"1.3.1+rev.1") && D2RL::HasValidPluginRole(value->flags) &&
+        !std::strcmp(value->version,"1.4.0+rev.0") && D2RL::HasValidPluginRole(value->flags) &&
         D2RL::PluginRoleValue(value->flags)==D2RL::FlagsValue(D2RL::PluginFlags::Client) &&
         D2RL::HasFlag(value->flags,D2RL::PluginFlags::NativeHooks),"metadata, ABI and client role");
     Check(!load(nullptr),"null context refusal");unload();

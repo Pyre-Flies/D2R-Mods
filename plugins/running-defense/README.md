@@ -1,5 +1,7 @@
 # Running Defense (`Running Defense.dll`)
 
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0-beta / plugin ABI 5**
+
 A D2RLoader plugin for Diablo II: Resurrected that replaces the vanilla 100% Defense loss while running (`PLRMODE_RUN == 3`) with a configurable percentage penalty, displays the actual running Defense value on the Character Sheet instead of `"---"`, and renders a running indicator icon inside the Character Sheet's Defense box.
 
 ## Features

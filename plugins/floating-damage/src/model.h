@@ -50,11 +50,11 @@ struct Settings {
     bool resolutionScaling=true;
     CriticalStyle criticalStyle=CriticalStyle::Both;
     float textSize=26, rise=64, offset=46, laneSpacing=22;
-    std::array<float,3> textColor{213.0f/255,218.0f/255,226.0f/255}, outlineColor{16.0f/255,18.0f/255,21.0f/255}, shadowColor{0,0,0};
-    std::array<float,3> physicalColor{241.0f/255,227.0f/255,202.0f/255}, fireColor{1,139.0f/255,104.0f/255},
-        coldColor{141.0f/255,216.0f/255,1}, lightningColor{246.0f/255,220.0f/255,120.0f/255},
-        magicColor{182.0f/255,161.0f/255,245.0f/255}, poisonColor{198.0f/255,246.0f/255,155.0f/255},
-        mixedColor{245.0f/255,140.0f/255,182.0f/255}, backingColor{10.0f/255,13.0f/255,16.0f/255};
+    std::array<float,3> textColor{216.0f/255,224.0f/255,234.0f/255}, outlineColor{16.0f/255,18.0f/255,21.0f/255}, shadowColor{0,0,0};
+    std::array<float,3> physicalColor{1.0f,1.0f,1.0f}, fireColor{1.0f,90.0f/255,31.0f/255},
+        coldColor{38.0f/255,208.0f/255,1.0f}, lightningColor{1.0f,230.0f/255,0.0f},
+        magicColor{196.0f/255,92.0f/255,1.0f}, poisonColor{50.0f/255,1.0f,74.0f/255},
+        mixedColor{1.0f,79.0f/255,216.0f/255}, backingColor{10.0f/255,13.0f/255,16.0f/255};
     float fadeStart=0.8f;
     float side=48, fall=96, shadowX=4, shadowY=4, shadowOpacity=0.75f;
     float backingOpacity=0.68f, backingPaddingX=4, backingPaddingY=1, backingRounding=3;

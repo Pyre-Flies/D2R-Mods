@@ -76,14 +76,15 @@ inline constexpr unsigned char Room1RemoveClientGuard[]{
     0x48, 0x8b, 0xd9,
     0x4c, 0x8b, 0x41, 0x68
 };
-// 0x4042A0 (16 bytes): ServerPopulateRoom1(D2Game* pGame, D2Room1* pRoom1)
+// 0x4042A0 (17 bytes): ServerPopulateRoom1(D2Game* pGame, D2Room1* pRoom1)
+// Prologue + E8 opcode only (4-byte .maho rel32 target varies across D2RLoader builds).
 inline constexpr unsigned char ServerPopulateRoom1Guard[]{
     0x48, 0x89, 0x5c, 0x24, 0x08,
     0x57,
     0x48, 0x83, 0xec, 0x20,
     0x48, 0x8b, 0xda,
     0x48, 0x8b, 0xf9,
-    0xe8, 0x0d, 0x73, 0xa2, 0x03
+    0xe8
 };
 // 0x48A149 (18 bytes): 1-hop room list fetch in 0x48A120 (ServerReplicateRemovedUnitsInRooms)
 inline constexpr unsigned char RemovedUnitsFetchExpected[]{
@@ -436,16 +437,32 @@ inline void __fastcall HookDisconnectCleanup(uintptr_t pRoom, uintptr_t pClient)
 }
 
 inline bool Guards(const D2RL::PluginContext* ctx) noexcept {
-    return ctx->CheckExpectedBytes(0x487254, RoomDiffEntryExpected, sizeof(RoomDiffEntryExpected)) &&
-        ctx->CheckExpectedBytes(0x487265, RoomDiffFetchGuard, sizeof(RoomDiffFetchGuard)) &&
-        ctx->CheckExpectedBytes(0x4872a8, RoomDiffLoopGuard, sizeof(RoomDiffLoopGuard)) &&
-        ctx->CheckExpectedBytes(0x48a200, DisconnectCleanupExpected, sizeof(DisconnectCleanupExpected)) &&
-        ctx->CheckExpectedBytes(0x3289a0, RoomExEnsureActiveGuard, sizeof(RoomExEnsureActiveGuard)) &&
-        ctx->CheckExpectedBytes(0x2efde0, Room1GetNeighborsGuard, sizeof(Room1GetNeighborsGuard)) &&
-        ctx->CheckExpectedBytes(0x2f0390, Room1RemoveClientGuard, sizeof(Room1RemoveClientGuard)) &&
-        ctx->CheckExpectedBytes(0x4042a0, ServerPopulateRoom1Guard, sizeof(ServerPopulateRoom1Guard)) &&
-        ctx->CheckExpectedBytes(0x48a149, RemovedUnitsFetchExpected, sizeof(RemovedUnitsFetchExpected)) &&
-        ctx->CheckExpectedBytes(0x48a2f4, DirtyUnitsFetchExpected, sizeof(DirtyUnitsFetchExpected));
+    if (!ctx) return false;
+    struct GuardEntry {
+        uintptr_t rva;
+        const unsigned char* bytes;
+        uint32_t size;
+    };
+    const GuardEntry entries[]{
+        {0x487254, RoomDiffEntryExpected, static_cast<uint32_t>(sizeof(RoomDiffEntryExpected))},
+        {0x487265, RoomDiffFetchGuard, static_cast<uint32_t>(sizeof(RoomDiffFetchGuard))},
+        {0x4872a8, RoomDiffLoopGuard, static_cast<uint32_t>(sizeof(RoomDiffLoopGuard))},
+        {0x48a200, DisconnectCleanupExpected, static_cast<uint32_t>(sizeof(DisconnectCleanupExpected))},
+        {0x3289a0, RoomExEnsureActiveGuard, static_cast<uint32_t>(sizeof(RoomExEnsureActiveGuard))},
+        {0x2efde0, Room1GetNeighborsGuard, static_cast<uint32_t>(sizeof(Room1GetNeighborsGuard))},
+        {0x2f0390, Room1RemoveClientGuard, static_cast<uint32_t>(sizeof(Room1RemoveClientGuard))},
+        {0x4042a0, ServerPopulateRoom1Guard, static_cast<uint32_t>(sizeof(ServerPopulateRoom1Guard))},
+        {0x48a149, RemovedUnitsFetchExpected, static_cast<uint32_t>(sizeof(RemovedUnitsFetchExpected))},
+        {0x48a2f4, DirtyUnitsFetchExpected, static_cast<uint32_t>(sizeof(DirtyUnitsFetchExpected))}
+    };
+    for (const auto& entry : entries) {
+        if (!ctx->CheckExpectedBytes(entry.rva, entry.bytes, entry.size)) {
+            D2RL::LogInfoF(ctx, "Ultrawide: monster pop-in guard refused at 0x%llx.",
+                static_cast<unsigned long long>(entry.rva));
+            return false;
+        }
+    }
+    return true;
 }
 
 enum class ApplyResult { Applied, Disabled, GuardRefused, ServiceUnavailable, StageFailed, CommitFailed, RollbackFailed };

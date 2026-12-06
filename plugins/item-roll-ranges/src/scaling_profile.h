@@ -13,7 +13,7 @@ inline constexpr Witness Witnesses[]={
     {false,0x300c84,CapClasses,sizeof(CapClasses)},
     {false,0x300cc8,ExperienceTable,sizeof(ExperienceTable)},
     {false,0x300cff,ExperienceStride,sizeof(ExperienceStride)},
-    {true,0x3de41b,PositiveLevel,sizeof(PositiveLevel)},
-    {true,0x3de4d5,ProcChance,sizeof(ProcChance)},
+    {true,0x4c3d1b,PositiveLevel,sizeof(PositiveLevel)},
+    {true,0x4c3dd5,ProcChance,sizeof(ProcChance)},
 };
 }

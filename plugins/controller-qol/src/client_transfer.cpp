@@ -47,7 +47,12 @@ bool MatchAddress(uintptr_t address,const unsigned char* bytes,size_t size) noex
 }
 bool Guard() noexcept {
     if(!context)return false;
-    for(const auto& site:Profile::Sites)if(!QolItemCode::Check(context,site.rva,site.bytes,site.size))return false;
+    const auto coreBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(L"D2RCore.dll"));
+    for(const auto& site:Profile::Sites) {
+        if(site.rva==0x15f8b0) {
+            if(!Profile::MatchesTransfer(context->exeBase,coreBase))return false;
+        } else if(!QolItemCode::Check(context,site.rva,site.bytes,site.size))return false;
+    }
     using namespace QolBelt::Signatures;
     using namespace QolNativeIdentifyProfile;
     const Profile::Site helpers[]={
@@ -94,8 +99,7 @@ bool DepositGuard() noexcept {
         QolItemCode::Check(context,0x3351b0,HasUnitState,sizeof(HasUnitState)) &&
         QolItemCode::Check(context,0x23b980,PreviousSeason,sizeof(PreviousSeason)) &&
         QolItemCode::Check(context,0x1a0780,FinishInteraction,sizeof(FinishInteraction)) &&
-        (!core || (MatchAddress(core+D2R::Native::CoreGetMaterialsLimitRva,CoreMaterialsLimit,sizeof(CoreMaterialsLimit)) &&
-                   MatchAddress(core+D2R::Native::CoreGetCounterFullStatusRva,CoreCounterFull,sizeof(CoreCounterFull))));
+        (!core || MatchAddress(core+D2R::Native::CoreGetCounterFullStatusRva,CoreCounterFull,sizeof(CoreCounterFull)));
 }
 void Finish(const char* reason) noexcept {
     if(context) {

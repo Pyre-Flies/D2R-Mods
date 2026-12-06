@@ -1,6 +1,6 @@
 # Always Show Sockets
 
-**1.3.1+rev.2 · by PyreFly · Windows x64 / D2RLoader 1.3.1 / plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0-beta / plugin ABI 5**
 
 Style empty and filled sockets on normal hover/selection, or keep them visible
 continuously. Inserted gems, runes and jewels have adjustable appearance;

@@ -215,5 +215,125 @@ int main() {
     Put(effect,0x20,std::uint32_t{3});Put(effect,0x68,reinterpret_cast<std::uintptr_t>(effect.data()));
     state=Damage::Native::ReadPoisonState(reinterpret_cast<std::uintptr_t>(unit.data()));
     Check(!state.readable && !state.found,"cyclic state-list diagnostic is refused");
+    {
+        // Exercise SDK CombatService element observation + flushing + Death + CombatHook dedupe + Chat reply.
+        settings=Damage::Settings{};
+        combatServiceReady.store(true);combatReady.store(true);active.store(true);enabled.store(true);
+        generation.store(11);pendingHit={};model.Clear();
+        Put(unit,0,std::uint32_t{1});Put(unit,4,std::uint32_t{5});Put(unit,8,std::uint32_t{17});Put(unit,0xd8,game);
+        Put(unit,0x88,reinterpret_cast<std::uintptr_t>(list.data()));
+        Put(list,0x1c,std::int32_t{0});
+        Put(list,0x30,reinterpret_cast<std::uintptr_t>(stats.data()));Put(list,0x38,std::uint64_t{2});Put(list,0x40,std::uint64_t{2});
+        stats[0].value=1000;
+        Damage::Monster sdkMonster{reinterpret_cast<std::uintptr_t>(unit.data()),17,5,1000,2000,{100,100}};
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+
+        D2RL::Combat::DamageEvent dmgEvent{
+            .structSize=D2RL::Combat::DamageEventSize,
+            .type=D2RL::Combat::DamageType::Cold,
+            .target={.type=D2RL::Lifecycle::UnitType::Monster,.id=17},
+            .game=reinterpret_cast<void*>(game),
+            .targetUnit=unit.data(),
+            .baseDamage=200,
+            .damage=150,
+        };
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        stats[0].value=850;
+        sdkMonster.hp=850;
+        {
+            std::lock_guard lock(stateMutex);
+            FlushPendingHitLocked(GetTickCount64());
+        }
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        Check(model.numbers[0].raw==150 && model.numbers[0].elements==Damage::Cold,
+            "SDK CombatService single-element hit preserves Cold color");
+
+        model.Clear();
+        stats[0].value=1000;sdkMonster.hp=1000;
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        dmgEvent.type=D2RL::Combat::DamageType::Physical;dmgEvent.damage=60;
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        dmgEvent.type=D2RL::Combat::DamageType::Fire;dmgEvent.damage=90;
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        stats[0].value=850;sdkMonster.hp=850;
+        {
+            std::lock_guard lock(stateMutex);
+            FlushPendingHitLocked(GetTickCount64());
+        }
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        Check(model.numbers[0].raw==150 && model.numbers[0].elements==(Damage::Physical|Damage::Fire),
+            "SDK CombatService merges multi-element hits on the same target HP");
+
+        settings.mergeMs=0;model.Clear();
+        stats[0].value=1000;sdkMonster.hp=1000;
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        dmgEvent.type=D2RL::Combat::DamageType::Cold;dmgEvent.damage=100;
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        stats[0].value=900;
+        dmgEvent.type=D2RL::Combat::DamageType::Lightning;dmgEvent.damage=120;
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        stats[0].value=780;sdkMonster.hp=780;
+        {
+            std::lock_guard lock(stateMutex);
+            FlushPendingHitLocked(GetTickCount64());
+        }
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        Check(model.numbers[0].raw==220 && model.numbers[0].elements==(Damage::Cold|Damage::Lightning),
+            "consecutive SDK hits flush and chain cleanly before sampling");
+
+        model.Clear();
+        stats[0].value=500;sdkMonster.hp=500;
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        dmgEvent.type=D2RL::Combat::DamageType::Magic;dmgEvent.damage=600;
+        OnCombatDamage(&context,&dmgEvent,nullptr);
+        stats[0].value=0;
+        Put(unit,0x88,std::uintptr_t{0});
+        std::int64_t deathRem{};
+        {
+            std::lock_guard lock(stateMutex);
+            FlushPendingHitLocked(GetTickCount64(),true);
+            deathRem=model.Death(17,5,game,11,GetTickCount64(),settings);
+        }
+        Check(deathRem==500 && model.numbers[0].raw==500 && model.numbers[0].elements==Damage::Magic,
+            "SDK CombatService killing blow preserves element color on Death");
+
+        Put(unit,0x88,reinterpret_cast<std::uintptr_t>(list.data()));
+        stats[0].value=1000;sdkMonster.hp=1000;model.Clear();
+        model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        marked=true;markedElement=true;criticalReady.store(true);die=false;
+        const auto hookWithSdk=[](void* g,void* a,void* d,std::uint32_t m,void* p) -> std::uintptr_t {
+            D2RL::Combat::DamageEvent ev{
+                .structSize=D2RL::Combat::DamageEventSize,
+                .type=D2RL::Combat::DamageType::Lightning,
+                .target={.type=D2RL::Lifecycle::UnitType::Monster,.id=17},
+                .game=g,.targetUnit=d,.baseDamage=100,.damage=100,
+            };
+            OnCombatDamage(ctx,&ev,nullptr);
+            return Original(g,a,d,m,p);
+        };
+        combatOriginal=reinterpret_cast<void*>(static_cast<std::uintptr_t(__fastcall*)(void*,void*,void*,std::uint32_t,void*)>(hookWithSdk));
+        CombatHook(expectedGame,expectedAttacker,unit.data(),expectedMissile,expectedDamage);
+        sdkMonster.hp=900;model.Sample(std::span(&sdkMonster,1),game,11,GetTickCount64(),settings);
+        Check(!pendingHit.active && model.numbers[0].raw==100 && model.numbers[0].elements==Damage::Lightning && model.numbers[0].critical,
+            "combined CombatHook and SDK CombatService consume pending hit and retain critical flag");
+
+        static unsigned sdkReplies{};
+        static std::string lastSdkReply{};
+        const auto mockReply=[](const D2RL::PluginContext*,const char* text) noexcept -> D2RL::ChatCommands::Result {
+            ++sdkReplies;
+            lastSdkReply=text?text:"";
+            return D2RL::ChatCommands::Result::Success;
+        };
+        const D2RL::ChatCommandService mockChat{
+            .serviceSize=D2RL::ChatCommandServiceSize,
+            .serviceVersion=D2RL::ChatCommandService::AbiVersion,
+            .registerCommand=nullptr,.unregisterCommand=nullptr,.reply=mockReply,
+        };
+        chatService=&mockChat;
+        SdkChatCommand(&context,"status",nullptr);
+        Check(sdkReplies==1 && lastSdkReply.find("Floating Damage:")!=std::string::npos,
+            "Floating Damage SDK chat command sends reply via ChatCommandService::reply");
+        chatService=nullptr;
+    }
     std::puts("Combat adapter preserves native behavior, refuses foreign owners, handles synchronous death and dispatches chat controls.");
 }

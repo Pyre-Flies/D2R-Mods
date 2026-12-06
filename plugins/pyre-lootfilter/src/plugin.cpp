@@ -34,7 +34,7 @@
 namespace PyreLootFilter {
 namespace {
 
-inline constexpr char PluginVersion[] = "1.3.1+rev.7";
+inline constexpr char PluginVersion[] = "1.4.0+rev.0";
 inline constexpr char CommandHelp[] = "status/reload/perf/on/off/toggle/minimap/sound/alt";
 static_assert(sizeof(CommandHelp) <= 64);
 inline constexpr unsigned ConfigCapacity = 4096U;
@@ -96,6 +96,25 @@ const D2RL::OverlayService* g_overlay = nullptr;
 D2RL::Overlay::CallbackHandle g_overlayCallbackHandle = D2RL::Overlay::InvalidCallbackHandle;
 const D2RL::SharedEventService* g_sharedEvents = nullptr;
 D2RL::SharedEvents::ListenerHandle g_uiMessageHandle = 0;
+const D2RL::ChatCommandService* g_chatService = nullptr;
+bool g_sdkChatRegistered = false;
+thread_local const D2RL::PluginContext* g_activeChatReplyCtx = nullptr;
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* callCtx) noexcept
+        : previous(g_activeChatReplyCtx) {
+        g_activeChatReplyCtx = callCtx;
+    }
+    ~ChatReplyScope() { g_activeChatReplyCtx = previous; }
+};
+void EmitConsoleAndChat(const char* text,
+                        D2RL::ConsoleMessageKind kind = D2RL::ConsoleMessageKind::Output) noexcept {
+    if (!text || !*text) return;
+    if (g_ctx) g_ctx->WriteConsoleMessage(text, kind);
+    if (g_activeChatReplyCtx && g_chatService && g_chatService->reply) {
+        (void)g_chatService->reply(g_activeChatReplyCtx, text);
+    }
+}
 const D2RL::ThreadService* g_uiThreads = nullptr;
 using IsInGameFn = bool(__cdecl*)() noexcept;
 IsInGameFn g_isInGame = nullptr;
@@ -1572,15 +1591,25 @@ void WriteStatusMessage() noexcept {
         activeShort = g_activeShortPath;
         lastErr = g_lastLoadError;
     }
+    std::string stateText;
+    if (!g_ready.load()) {
+        stateText = "INACTIVE (unsupported build or conflict)";
+    } else if (IsInGameLootFilterActive()) {
+        const std::string inGameName =
+            ProfileDropdown::ReadActiveInGameFilterName(g_readers.exeBase);
+        stateText = !inGameName.empty()
+                        ? ("OFF (in-game .fltr active: " + inGameName + ")")
+                        : "OFF (in-game .fltr active)";
+    } else {
+        stateText = g_enabled.load() ? "ON" : "OFF";
+    }
     char msg[448]{};
     std::snprintf(
         msg, sizeof(msg),
         "PyreLootFilter %s: %s | file=%s | rules=%zu (v%u, gen=%llu, hide=%zu, bg=%zu, text=%zu, "
         "border=%zu, sound=%zu, minimap=%zu) | minimap=%s | sound=%s (3d=%s) | altOverride=%s | autoReload=%s",
         PluginVersion,
-        !g_ready.load() ? "INACTIVE (unsupported build or conflict)"
-                        : (IsInGameLootFilterActive() ? "OFF (in-game .fltr active)"
-                                                      : (g_enabled.load() ? "ON" : "OFF")),
+        stateText.c_str(),
         !activeShort.empty() ? activeShort.c_str() : "none",
         table ? table->rules.size() : 0U, table ? table->schema : 0U,
         table ? static_cast<unsigned long long>(table->generation) : 0ULL,
@@ -1592,11 +1621,11 @@ void WriteStatusMessage() noexcept {
         g_dropSound3dAttenuation.load() ? "on" : "off",
         g_altPickupOverride.load() ? "on" : "off",
         g_autoReload.load() ? "on" : "off");
-    g_ctx->WriteConsoleMessage(msg);
+    EmitConsoleAndChat(msg);
     g_ctx->LogInfo(msg);
     if (!lastErr.empty()) {
         std::string errLine = "PyreLootFilter last load error: " + lastErr;
-        g_ctx->WriteConsoleMessage(errLine.c_str(), D2RL::ConsoleMessageKind::Warning);
+        EmitConsoleAndChat(errLine.c_str(), D2RL::ConsoleMessageKind::Warning);
     }
 }
 
@@ -1634,7 +1663,7 @@ void WritePerfMessage(bool resetAfter) noexcept {
         static_cast<unsigned long long>(qolCalls),
         static_cast<double>(g_perfQolVis.totalTicks.load()) * toUs,
         resetAfter ? " [reset]" : "");
-    g_ctx->WriteConsoleMessage(msg);
+    EmitConsoleAndChat(msg);
     g_ctx->LogInfo(msg);
 
     if (resetAfter) {
@@ -1660,7 +1689,7 @@ D2RL::ConsoleCommandResult __cdecl FilterConsoleCommand(
         std::string_view(command->args ? command->args : "", command->argsLength));
 
     if (!g_ready.load()) {
-        g_ctx->WriteConsoleMessage(
+        EmitConsoleAndChat(
             "PyreLootFilter: inactive (unsupported game build or legacy unhoarder.dll conflict).",
             D2RL::ConsoleMessageKind::Warning);
         return D2RL::ConsoleCommandResult::Failed;
@@ -1739,6 +1768,9 @@ D2RL::ConsoleCommandResult __cdecl FilterConsoleCommand(
         g_autoReload.store(next);
         saveNeeded = true;
     } else {
+        EmitConsoleAndChat(
+            "Usage: /filter [status|reload|perf|on|off|toggle|minimap|sound|sound3d|alt|autoreload]",
+            D2RL::ConsoleMessageKind::Warning);
         return D2RL::ConsoleCommandResult::InvalidArguments;
     }
 
@@ -1788,6 +1820,13 @@ void NativeChatFilterCommand(const char* args, void*) noexcept {
         .plugin = g_ctx,
     };
     (void)FilterConsoleCommand(nullptr, &cmd, nullptr);
+}
+
+void __cdecl SdkChatFilterCommand(const D2RL::PluginContext* callCtx,
+                                  const char* args,
+                                  void* userData) noexcept {
+    const ChatReplyScope replyScope(callCtx ? callCtx : g_ctx);
+    NativeChatFilterCommand(args, userData);
 }
 
 } // namespace
@@ -1942,6 +1981,23 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
     if (!inGameFilterGuardsOk) {
         g_ctx->LogWarn(
             "[PyreLootFilter] In-game LootFilterConfig byte witness failed; .fltr check unavailable.");
+    } else {
+        const std::uintptr_t singletonAddr =
+            ProfileDropdown::ResolveLootFilterConfigSingleton(g_ctx->exeBase);
+        if (singletonAddr >= g_ctx->exeBase) {
+            D2RL::LogInfoF(
+                g_ctx,
+                "[PyreLootFilter] In-game LootFilterConfig singleton resolved at RVA=0x%llX.",
+                static_cast<unsigned long long>(singletonAddr - g_ctx->exeBase));
+        }
+        if (ProfileDropdown::IsInGameFilterActive(g_ctx->exeBase)) {
+            const std::string inGameName =
+                ProfileDropdown::ReadActiveInGameFilterName(g_ctx->exeBase);
+            D2RL::LogInfoF(
+                g_ctx,
+                "[PyreLootFilter] In-game .fltr filter is currently active at startup (%s); PyreLootFilter will yield until disabled.",
+                !inGameName.empty() ? inGameName.c_str() : "unnamed");
+        }
     }
 
     if (g_enabled.load(std::memory_order_relaxed)) {
@@ -1977,21 +2033,6 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
     }
 
     // Install Automap observer + OverlayService callback for minimap icons and live reload
-    const bool clipGuardsOk =
-        g_ctx->CheckExpectedBytes(Minimap::Rva::DrawListRva,
-                                  Minimap::Witnesses::DrawListBytes.data(),
-                                  static_cast<std::uint32_t>(Minimap::Witnesses::DrawListBytes.size())) &&
-        g_ctx->CheckExpectedBytes(Minimap::Rva::PushClipRva,
-                                  Minimap::Witnesses::PushClipBytes.data(),
-                                  static_cast<std::uint32_t>(Minimap::Witnesses::PushClipBytes.size())) &&
-        g_ctx->CheckExpectedBytes(Minimap::Rva::PopClipRva,
-                                  Minimap::Witnesses::PopClipBytes.data(),
-                                  static_cast<std::uint32_t>(Minimap::Witnesses::PopClipBytes.size()));
-    g_clipCorrectionAdmitted.store(clipGuardsOk, std::memory_order_relaxed);
-    if (!clipGuardsOk) {
-        g_ctx->LogWarn("[PyreLootFilter] ImDrawList clip byte witnesses failed; minimap icons unavailable.");
-    }
-
     if (g_ctx->CheckExpectedBytes(Minimap::Rva::AutomapRenderUnit,
                                   Minimap::Witnesses::AutomapRenderUnitEntry.data(),
                                   static_cast<std::uint32_t>(Minimap::Witnesses::AutomapRenderUnitEntry.size())) &&
@@ -2014,6 +2055,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         D2RL::HasOverlayServiceField(overlaySvc, D2RL::OverlayServiceRequiredSize) &&
         overlaySvc->registerFrameCallback != nullptr) {
         g_overlay = overlaySvc;
+        g_clipCorrectionAdmitted.store(
+            g_overlay->pushClip != nullptr && g_overlay->popClip != nullptr,
+            std::memory_order_relaxed);
         const D2RL::Overlay::CallbackRegistration reg{
             .structSize = D2RL::Overlay::CallbackRegistrationSize,
             .flags = 0,
@@ -2027,6 +2071,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
             g_ctx->LogWarn("[PyreLootFilter] OverlayService::registerFrameCallback failed.");
         }
     } else {
+        g_clipCorrectionAdmitted.store(false, std::memory_order_relaxed);
         g_ctx->LogWarn("[PyreLootFilter] OverlayService unavailable; minimap icons will not draw.");
     }
 
@@ -2088,8 +2133,19 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
     g_ready.store(true, std::memory_order_release);
 
     try {
-        if (!g_chatCommands.Start(g_ctx) ||
-            !g_chatCommands.Register("filter", &NativeChatFilterCommand, nullptr, CommandHelp)) {
+        const D2RL::ChatCommandService* queriedChat = nullptr;
+        const bool chatRegistered =
+            g_ctx->QueryService(&queriedChat) == D2RL::ServiceQueryResult::Success &&
+            D2RL::HasChatCommandServiceField(queriedChat, D2RL::ChatCommandServiceRequiredSize) &&
+            queriedChat->registerCommand != nullptr &&
+            queriedChat->registerCommand(g_ctx, "filter", &SdkChatFilterCommand, nullptr) ==
+                D2RL::ChatCommands::Result::Success;
+        if (chatRegistered) {
+            g_chatService = queriedChat;
+            g_sdkChatRegistered = true;
+            g_ctx->LogInfo("[PyreLootFilter] Registered /filter via SDK ChatCommandService.");
+        } else if (!g_chatCommands.Start(g_ctx) ||
+                   !g_chatCommands.Register("filter", &NativeChatFilterCommand, nullptr, CommandHelp)) {
             g_ctx->LogWarn("[PyreLootFilter] Native chat command (/filter) unavailable; console command remains active.");
         }
     } catch (...) {
@@ -2103,7 +2159,13 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     using namespace PyreLootFilter;
     ShutdownPluginSettings();
+    if (g_ctx && g_chatService && g_sdkChatRegistered && g_chatService->unregisterCommand) {
+        (void)g_chatService->unregisterCommand(g_ctx, "filter");
+    }
+    g_sdkChatRegistered = false;
+    g_chatService = nullptr;
     g_chatCommands.Stop();
+    g_clipCorrectionAdmitted.store(false, std::memory_order_relaxed);
     g_ready.store(false, std::memory_order_release);
     g_enabled.store(false, std::memory_order_release);
     g_pendingInGameChatNotice.store(false, std::memory_order_release);

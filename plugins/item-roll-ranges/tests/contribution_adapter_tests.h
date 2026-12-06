@@ -1629,12 +1629,12 @@ void TestChargeSourceOnly(){
         }
         return reinterpret_cast<HMODULE>(fakePe.data());
     };
-    check(VerifyProviderImage(makePe(0x80,0x6AB37824u,0x12E0000u,IMAGE_FILE_MACHINE_AMD64)));
-    check(!VerifyProviderImage(makePe(0x3f,0x6AB37824u,0x12E0000u,IMAGE_FILE_MACHINE_AMD64)));
-    check(!VerifyProviderImage(makePe(0x1001,0x6AB37824u,0x12E0000u,IMAGE_FILE_MACHINE_AMD64)));
-    check(!VerifyProviderImage(makePe(0x80,0x12345678u,0x12E0000u,IMAGE_FILE_MACHINE_AMD64)));
-    check(!VerifyProviderImage(makePe(0x80,0x6AB37824u,0x12F0000u,IMAGE_FILE_MACHINE_AMD64)));
-    check(!VerifyProviderImage(makePe(0x80,0x6AB37824u,0x12E0000u,IMAGE_FILE_MACHINE_I386)));
+    check(VerifyProviderImage(makePe(0x80,0x6B0F6E5Bu,0x170F000u,IMAGE_FILE_MACHINE_AMD64)));
+    check(!VerifyProviderImage(makePe(0x3f,0x6B0F6E5Bu,0x170F000u,IMAGE_FILE_MACHINE_AMD64)));
+    check(!VerifyProviderImage(makePe(0x1001,0x6B0F6E5Bu,0x170F000u,IMAGE_FILE_MACHINE_AMD64)));
+    check(!VerifyProviderImage(makePe(0x80,0x12345678u,0x170F000u,IMAGE_FILE_MACHINE_AMD64)));
+    check(!VerifyProviderImage(makePe(0x80,0x6B0F6E5Bu,0x171F000u,IMAGE_FILE_MACHINE_AMD64)));
+    check(!VerifyProviderImage(makePe(0x80,0x6B0F6E5Bu,0x170F000u,IMAGE_FILE_MACHINE_I386)));
     {
         ContributionFixture g;propertySourcesReady.store(true);
         put(g.modifier.data(),0x68,static_cast<unsigned char*>(nullptr));

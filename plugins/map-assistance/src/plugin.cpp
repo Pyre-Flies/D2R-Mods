@@ -80,7 +80,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginI
         .abiVersion = D2RL_PLUGIN_ABI_VERSION,
         .id = "map-assistance",
         .name = "Map Assistance",
-        .version = "1.3.1+rev.1",
+        .version = "1.4.0+rev.0",
         .author = "PyreFly",
         .description = "Keys-tooltip map guidance inspired by Kryszard's PD2 Loot Filter.",
         .flags = D2RL::PluginFlags::Client,
@@ -144,7 +144,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
     }
 
     char status[160]{};
-    std::snprintf(status, sizeof(status), "Map Assistance 1.3.1+rev.1: loaded %zu configured zones (%zu rejected).",
+    std::snprintf(status, sizeof(status), "Map Assistance 1.4.0+rev.0: loaded %zu configured zones (%zu rejected).",
         configuration.zones.size(), configuration.rejectedEntries);
     context->LogInfo(status);
     return true;

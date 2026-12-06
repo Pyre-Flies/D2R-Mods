@@ -4,8 +4,11 @@
 #include <cstring>
 namespace QolHeaderPolicy {
 inline bool Scope(const std::string_view* names,size_t count) noexcept {
-    return count>=5 && names[0]=="Text" && names[1]=="Legend" &&
-        names[2]=="legendBG" && names[3]=="Anchor" && names[4]=="ControllerOverlay";
+    if(count<3 || names[0]!="Text" || names[1]!="Legend") return false;
+    for(size_t i=2;i<count;++i) {
+        if(names[i]=="ControllerOverlay") return true;
+    }
+    return false;
 }
 inline bool RangeLabel(std::string_view text) noexcept {
     return text=="\xEE\x80\x8E" "Show Ranges";

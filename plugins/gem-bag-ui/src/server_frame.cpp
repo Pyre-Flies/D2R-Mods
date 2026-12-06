@@ -44,15 +44,10 @@ uintptr_t CurrentGame(const D2RL::PluginContext* owner) noexcept {
     uintptr_t game{};return vector&&Read(vector+8*index,tls)&&tls&&Read(tls+FrameProfile::TlsGameOffset,game)?game:0;
 }
 bool Install(const D2RL::PluginContext* owner,Pump callback) noexcept {
-    using namespace FrameProfile;
-    if(!owner||!callback||context)return false;
-    const auto module=GetModuleHandleW(L"D2RCore.dll");core=reinterpret_cast<uintptr_t>(module);
-    if(!QolCore::VerifyFileHash(module,QolNativeProfile::CoreHash)||!Bytes(core+DispatchRva,Dispatch)||
-       !Bytes(core+DrainRva,Drain)||!Bytes(core+PeerRva,Peer)){core=0;return false;}
-    context=owner;original=reinterpret_cast<FrameBridge::Call>(core+DrainRva);pump=callback;
-    std::array<unsigned char,16> block{};std::memcpy(block.data(),Dispatch+BlockRva-DispatchRva,16);
-    if(!bridge.Install(core+CallRva,original,Adapter,block)){pump=nullptr;context=nullptr;return false;}
-    owner->LogInfo("[GemBag/Host] Qualified per-game frame bridge installed; SDK callbacks and native game scope preserved.");return true;
+    // D2RLoader 1.4.0-beta Protected Core blocks direct D2RCore.dll patching;
+    // GemBag falls back cleanly to standard SDK runOnGameThread scheduling.
+    (void)owner; (void)callback;
+    return false;
 }
 void Stop() noexcept {pump=nullptr;bridge.Stop();}
 }

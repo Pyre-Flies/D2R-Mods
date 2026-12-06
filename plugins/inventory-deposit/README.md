@@ -1,6 +1,6 @@
 # Inventory Deposit
 
-**1.3.1+rev.16 · by PyreFly · Windows x64 / D2RLoader 1.3.1 / plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0 / plugin ABI 5**
 
 Adds a **Deposit All Gems, Materials and Runes** button beside inventory gold
 while the HD advanced stash is open in keyboard/mouse mode, with an **Options >

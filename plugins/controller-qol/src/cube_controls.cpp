@@ -14,6 +14,7 @@
 #include "vendor_signatures.h"
 #include "cube_native_calls.h"
 #include "cube_native_profile.h"
+#include "core_compatibility.h"
 #include "relay_allocation.h"
 #include "controller_input.h"
 #include <D2RLPlugin/api.h>
@@ -43,9 +44,12 @@ using Formatter=void*(__fastcall*)(void*,const char*,const char*);
 Formatter originalFormatter{};
 using StringGetter=const char*(__fastcall*)(uint32_t);
 StringGetter originalString{};
-constexpr unsigned char Gateway[]={0xff,0x25,0x5e,0xf5,0xff,0xff};
+using GridTapFn=void(__fastcall*)(void*,uint64_t);
+GridTapFn originalGridTap{};
+unsigned char originalItemPrompt[5]{};
+std::atomic<DWORD> uiThreadId{};
 constexpr unsigned char UiBlocked[]={0x48,0x8b,0x05,0x99,0xa0,0xbf,0x02,0x48,0x85,0xc0,0x74,0x08,0x0f,0xb6,0x80,0xb8,0x00,0x00,0x00,0xc3,0xc3};
-constexpr unsigned char CoreTap[]={0x55,0x48,0x83,0xec,0x40,0x48,0x8d,0x6c,0x24,0x40,0x48,0xc7,0x45,0xf8,0xfe,0xff,0xff,0xff,0x48,0x89,0x55,0xf0,0x48,0x8d,0x55,0xf0,0x48,0x89,0x4d,0xe8,0xff,0x15,0xa4,0x98,0xef,0xff};
+constexpr unsigned char CoreTap[]={0x55,0x48,0x83,0xec,0x40,0x48,0x8d,0x6c,0x24,0x40,0x48,0xc7,0x45,0xf8,0xfe,0xff,0xff,0xff,0x48,0x89,0x55,0xf0,0x48,0x8d,0x55,0xf0,0x48,0x89,0x4d,0xe8,0xff,0x15};
 template<class T>T At(uintptr_t rva) noexcept {return reinterpret_cast<T>(context->exeBase+rva);}
 bool Bytes(uintptr_t base,uintptr_t rva,const unsigned char* expected,size_t size) noexcept {
     unsigned char actual[1024]{};SIZE_T got{};
@@ -94,7 +98,12 @@ bool Resolve(Focus& out,CursorUse use=CursorUse::Idle) noexcept {
     auto grid=focus?*reinterpret_cast<unsigned char* const*>(focus+0x190):nullptr;
     if(!Visible(grid))return false;
     const auto table=*reinterpret_cast<const uintptr_t* const*>(grid);
-    if(!table || table[0xc8/8]!=game+0x2c49f0 || table[0x118/8]!=game+0x2aa7e0 || table[0x100/8]!=game+0x3e2b274)return false;
+    uintptr_t tapTarget{};
+    const auto activateExpected=core?reinterpret_cast<uintptr_t>(GetProcAddress(reinterpret_cast<HMODULE>(core),"ActivateInventoryGridWidget")):0;
+    const auto gridTap=table?table[0x100/8]:0;
+    if(!table || table[0xc8/8]!=game+0x2c49f0 || table[0x118/8]!=game+0x2aa7e0 ||
+       !QolCore::FollowMahoSlot(gridTap,tapTarget) || tapTarget!=(activateExpected?activateExpected:(core+0xA08C10)))return false;
+    originalGridTap=reinterpret_cast<GridTapFn>(gridTap);
     struct Cell {int32_t x,y;};const auto cell=*reinterpret_cast<const Cell*>(grid+0x544);
     if(cell.x<0 || cell.y<0 || cell.x>255 || cell.y>255)return false;
     auto item=static_cast<const uint32_t*>(At<void*(__fastcall*)(void*,const Cell*)>(0x2c49f0)(grid,&cell));
@@ -107,10 +116,9 @@ bool Resolve(Focus& out,CursorUse use=CursorUse::Idle) noexcept {
     // original providers. Refuse changed bodies/slots rather than bypass them.
     if(!Bytes(game,0x2aa7e0,Hold,sizeof(Hold)) || !Bytes(game,0x2c7540,Activate,sizeof(Activate)) ||
        !Bytes(game,QolCubeNativeProfile::PickupCursorBranchRva,QolCubeNativeProfile::PickupCursorBranch,sizeof(QolCubeNativeProfile::PickupCursorBranch)) ||
-       !Bytes(game,0x3e2b274,Gateway,sizeof(Gateway)) || !Bytes(core,0x8150a0,CoreTap,sizeof(CoreTap)) ||
-       *reinterpret_cast<const uintptr_t*>(game+0x3e2a7d8)!=core+0x8150a0 ||
-       *reinterpret_cast<const uintptr_t*>(core+0x70e9c8)!=game+0x2c7540 ||
-       *reinterpret_cast<const uintptr_t*>(core+0x70e968)!=game+0x2c49f0 ||
+       !Bytes(core,0xA08C10,CoreTap,sizeof(CoreTap)) ||
+       *reinterpret_cast<const uintptr_t*>(core+0x8E36F8)!=game+0x2c7540 ||
+       *reinterpret_cast<const uintptr_t*>(core+0x8E3698)!=game+0x2c49f0 ||
        !Bytes(game,0x1c7360,QolIdentifyProbe::Blocked,sizeof(QolIdentifyProbe::Blocked)) ||
        At<int(__fastcall*)(const void*)>(0x1c7360)(item)!=0)return false;
     out={{session,player,item[2],cell.x,cell.y},grid,const_cast<uint32_t*>(item)};return true;
@@ -125,11 +133,13 @@ bool HoverConvertGuard() noexcept {
 }
 bool ItemDescriptionGuard() noexcept {
     using namespace QolCubeNativeProfile;
-    return Bytes(context->exeBase,ItemDescriptionBeforeRva,ItemDescriptionBefore,sizeof(ItemDescriptionBefore)) &&
+    constexpr size_t beforeCalls[]={0xaa,0xcc,0x11a,0x16b};
+    constexpr const char* beforeExports[]={
+        "ResolveNamespacedStringKey","ResolveNamespacedStringKey","GetNamespacedStringById","GetNamespacedStringById"
+    };
+    return QolCore::MatchRelocatedCalls(context->exeBase,ItemDescriptionBeforeRva,ItemDescriptionBefore,sizeof(ItemDescriptionBefore),beforeCalls,4,core,beforeExports) &&
         Bytes(context->exeBase,ItemDescriptionAfterRva,ItemDescriptionAfter,sizeof(ItemDescriptionAfter)) &&
-        Bytes(context->exeBase,StringGatewayRva,StringGateway,sizeof(StringGateway)) &&
-        Bytes(core,CoreStringRva,CoreString,sizeof(CoreString)) &&
-        *reinterpret_cast<const uintptr_t*>(context->exeBase+StringSlotRva)==core+CoreStringRva;
+        Bytes(core,CoreStringRva,CoreString,sizeof(CoreString));
 }
 bool NativeCallsOwned() noexcept {
     if(!nativeCalls || !context)return false;
@@ -165,7 +175,7 @@ bool RouteNativeUnsafe(void* grid,uint64_t cell,void* item,uintptr_t original,bo
        (observedButtons&~A) || !QolHeaderPolicy::Fresh(GetTickCount64(),inputTick) || !ControllerQoL::IsControllerUiActive())return false;
     Focus current{};if(!Resolve(current,held?CursorUse::CompleteHold:CursorUse::Idle))return false;
     const bool matches=current.grid==grid && (held?current.item==item:PackedCell(current.identity)==cell) &&
-        original==context->exeBase+(held?0x2aa7e0:0x3e2b274);
+        original==(held?(context->exeBase+0x2aa7e0):reinterpret_cast<uintptr_t>(originalGridTap));
     const auto action=NativeAction(held,true,matches,modifierDown,operationBusy);
     if(action==Action::None)return false;
     if(held) {
@@ -177,8 +187,8 @@ bool RouteNativeUnsafe(void* grid,uint64_t cell,void* item,uintptr_t original,bo
     if(action==Action::Open) {
         At<void(__fastcall*)(void*,void*)>(0x2aa7e0)(grid,current.item);
         context->LogInfo("[QOL/Cube] Tap A: native open request submitted; native hold feedback retained.");
-    } else {
-        At<void(__fastcall*)(void*,uint64_t)>(0x3e2b274)(grid,PackedCell(current.identity));
+    } else if(originalGridTap) {
+        originalGridTap(grid,PackedCell(current.identity));
         context->LogInfo("[QOL/Cube] Hold A: native pickup request submitted; native hold feedback retained.");
     }
     return true;
@@ -235,10 +245,11 @@ const char* __fastcall ItemPromptCall(uint32_t id,const void* item) noexcept {
     return "\xEE\x81\xBE" "4\xEE\x80\x8F Open (Hold: Pick Up)";
 }
 bool SubmitHoverUnsafe(const D2RL::SharedEvents::UiMessageEvent* event,bool& submitted) noexcept {
+    const DWORD tid=uiThreadId.load(std::memory_order_relaxed);
     if(!event || event->structSize<D2RL::SharedEvents::UiMessageEventRequiredSize || event->flags ||
        event->targetHash!=0x85b4ec198d19aa27ull || event->commandHash!=0xfa0c605f107fc998ull || (event->text && *event->text) ||
        !ready || !transmuteEnabled || !CommonGuard() || operationBusy ||
-       GetCurrentThreadId()!=*reinterpret_cast<const DWORD*>(core+0x7df080) ||
+       (tid && GetCurrentThreadId()!=tid) ||
        !QolHeaderPolicy::Fresh(GetTickCount64(),inputTick) || !ControllerQoL::IsControllerUiActive())return false;
     // Open panels always keep their existing SDK/native handling. This tail
     // exists only for an owned shortcut whose hidden panel cannot receive it.
@@ -268,12 +279,24 @@ D2RL::SharedEvents::UiMessageAction __cdecl HoverMessage(const D2RL::PluginConte
 }
 bool InstallNativeCalls() noexcept {
     using namespace QolCubeNativeProfile;
+    constexpr size_t promptCalls[]={0x63,0x87};
+    constexpr const char* promptExports[]={"ResolveNamespacedStringKey","ResolveNamespacedStringKey"};
     if(!swapEnabled || !CommonGuard() ||
        !Bytes(context->exeBase,ControllerCallsRva,ControllerCalls,sizeof(ControllerCalls)) ||
-       !Bytes(context->exeBase,PromptCallRva,QolCubeNativeProfile::PromptCall,sizeof(QolCubeNativeProfile::PromptCall)) ||
+       !QolCore::MatchRelocatedCalls(context->exeBase,PromptCallRva,QolCubeNativeProfile::PromptCall,sizeof(QolCubeNativeProfile::PromptCall),promptCalls,2,core,promptExports) ||
        !Bytes(context->exeBase,FormatterRva,QolCubeNativeProfile::Formatter,sizeof(QolCubeNativeProfile::Formatter)) || !ItemDescriptionGuard())return false;
-    for(const auto& site:QolCubeNativeCalls::Sites)
-        if(!context->CheckExpectedBytes(site.rva,site.expected,static_cast<uint32_t>(site.size)))return false;
+    const auto coreMod=reinterpret_cast<HMODULE>(core);
+    const auto resolvedStr=coreMod?reinterpret_cast<uintptr_t>(GetProcAddress(coreMod,"GetNamespacedStringById")):0;
+    const auto expectedStr=resolvedStr?resolvedStr:(core+CoreStringRva);
+    for(const auto& site:QolCubeNativeCalls::Sites) {
+        if(site.kind==QolCubeNativeCalls::Kind::ItemPrompt) {
+            uintptr_t target{};
+            if(!QolCore::FollowMahoCall(context->exeBase,site.rva,target) || target!=expectedStr)return false;
+            std::memcpy(originalItemPrompt,reinterpret_cast<const void*>(context->exeBase+site.rva),sizeof(originalItemPrompt));
+            int32_t disp{};std::memcpy(&disp,originalItemPrompt+1,sizeof(disp));
+            originalString=reinterpret_cast<StringGetter>(context->exeBase+site.rva+5+static_cast<intptr_t>(disp));
+        } else if(!context->CheckExpectedBytes(site.rva,site.expected,static_cast<uint32_t>(site.size)))return false;
+    }
     HMODULE pinned{};
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&TapCall),&pinned))return false;
     auto* relays=QolRelay::Allocate(context->exeBase+QolCubeNativeCalls::Sites[0].rva,128);
@@ -294,7 +317,8 @@ bool InstallNativeCalls() noexcept {
     // the original per-call callee exactly once. SDK owns patch cleanup.
     for(size_t i=0;i<std::size(callbacks);++i) {
         const auto& site=QolCubeNativeCalls::Sites[i];
-        if(!context->PatchBytes(site.rva,site.expected,static_cast<uint32_t>(site.size),callPatches[i],static_cast<uint32_t>(site.size)))return false;
+        const auto* expectedBytes=site.kind==QolCubeNativeCalls::Kind::ItemPrompt?originalItemPrompt:site.expected;
+        if(!context->PatchBytes(site.rva,expectedBytes,static_cast<uint32_t>(site.size),callPatches[i],static_cast<uint32_t>(site.size)))return false;
     }
     return true;
 }
@@ -324,9 +348,9 @@ uint16_t InputUnsafe(uint16_t buttons,bool modifier,uint64_t now,bool busy) noex
         if(decision.action==Action::Open) {
             At<void(__fastcall*)(void*,void*)>(0x2aa7e0)(current.grid,current.item);
             context->LogInfo("[QOL/Cube] Tap A: native open request submitted.");
-        } else {
+        } else if(originalGridTap) {
             const auto cell=PackedCell(current.identity);
-            At<void(__fastcall*)(void*,uint64_t)>(0x3e2b274)(current.grid,cell);
+            originalGridTap(current.grid,cell);
             context->LogInfo("[QOL/Cube] Hold A: native pickup request submitted.");
         }
     } else if(decision.action==Action::Transmute && target) {
@@ -359,7 +383,18 @@ void Initialize(const D2RL::PluginContext* ctx,const D2RL::WidgetService* servic
     admitted=ctx && QolCore::VerifyFileHash(reinterpret_cast<HMODULE>(core),QolNativeProfile::CoreHash) &&
         D2RL::HasWidgetServiceField(service,D2RL::WidgetServiceRequiredSize) && service->dispatchUiAction;
     originalFormatter=ctx?At<Formatter>(QolCubeNativeProfile::FormatterRva):nullptr;
-    originalString=ctx?At<StringGetter>(QolCubeNativeProfile::StringGatewayRva):nullptr;
+    const auto resolvedString=core?reinterpret_cast<StringGetter>(GetProcAddress(reinterpret_cast<HMODULE>(core),"GetNamespacedStringById")):nullptr;
+    originalString=resolvedString;
+    originalGridTap=nullptr;
+    std::memset(originalItemPrompt,0,sizeof(originalItemPrompt));
+    uiThreadId.store(0,std::memory_order_relaxed);
+    const D2RL::ThreadService* threads{};
+    if(ctx && ctx->QueryService(&threads)==D2RL::ServiceQueryResult::Success &&
+       D2RL::HasThreadServiceField(threads,D2RL::ThreadServiceRequiredSize) && threads->runOnUiThread) {
+        (void)threads->runOnUiThread(ctx,[](const D2RL::PluginContext*,void*) noexcept {
+            uiThreadId.store(GetCurrentThreadId(),std::memory_order_relaxed);
+        },nullptr);
+    }
     if(admitted && transmute && ctx->QueryService(&sharedEvents)==D2RL::ServiceQueryResult::Success &&
        D2RL::HasSharedEventServiceField(sharedEvents,D2RL::SharedEventServiceRequiredSize) &&
        sharedEvents->registerUiMessageListener && sharedEvents->unregisterUiMessageListener) {

@@ -15,6 +15,23 @@ namespace {
 const D2RL::PluginContext* ctx{};
 const D2RL::OverlayService* overlay{};
 D2RL::Overlay::CallbackHandle frameHandle{};
+const D2RL::ChatCommandService* chatService{};
+bool sdkChatRegistered{};
+thread_local const D2RL::PluginContext* activeChatReplyCtx{};
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* callCtx) noexcept : previous(activeChatReplyCtx) {
+        activeChatReplyCtx = callCtx;
+    }
+    ~ChatReplyScope() { activeChatReplyCtx = previous; }
+};
+void EmitCommandMessage(const char* text, D2RL::ConsoleMessageKind kind = D2RL::ConsoleMessageKind::Output) noexcept {
+    if (!text || !*text) return;
+    if (ctx) ctx->WriteConsoleMessage(text, kind);
+    if (activeChatReplyCtx && chatService && chatService->reply) {
+        (void)chatService->reply(activeChatReplyCtx, text);
+    }
+}
 
 std::atomic<bool> admitted{};
 std::atomic<bool> enabled{true};
@@ -27,7 +44,6 @@ std::atomic<bool> highlightDefenseWhenRunning{true};
 std::atomic<bool> autoHitPatched{};
 std::atomic<bool> sheetBranchPatched{};
 std::atomic<bool> blockDivPatched{};
-std::atomic<bool> overlayClipReady{};
 
 void* unitsGetDefenseOriginal{};
 void* unitsGetBlockRateOriginal{};
@@ -190,36 +206,6 @@ void __fastcall UpdateDefenseStatHook(void* panel, void* player) noexcept {
     } catch (...) {
     }
 }
-
-void* BeginClip(float width, float height) noexcept {
-    if (!overlayClipReady.load() || !ctx) return nullptr;
-    __try {
-        const auto base = ctx->exeBase;
-        void* list = reinterpret_cast<void*(__fastcall*)()>(base + RunningDefense::Native::DrawListRva)();
-        if (!list) return nullptr;
-        const RunningDefense::Point extent{width, height};
-        std::uint64_t packed{};
-        std::memcpy(&packed, &extent, sizeof(packed));
-        reinterpret_cast<void(__fastcall*)(void*, std::uint64_t, std::uint64_t, bool)>(
-            base + RunningDefense::Native::PushClipRva)(list, 0, packed, false);
-        return list;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return nullptr;
-    }
-}
-
-void EndClip(void* list) noexcept {
-    if (!list || !ctx) return;
-    __try {
-        reinterpret_cast<void(__fastcall*)(void*)>(ctx->exeBase + RunningDefense::Native::PopClipRva)(list);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-}
-
-struct ScopedClip {
-    void* list{};
-    ~ScopedClip() { EndClip(list); }
-};
 
 void DrawLine(
     D2RL::Overlay::CanvasHandle canvas,
@@ -420,7 +406,6 @@ void __cdecl Frame(const D2RL::PluginContext*, const D2RL::Overlay::Frame* frame
             return;
         }
 
-        const ScopedClip clip{BeginClip(frame->screenWidth, frame->screenHeight)};
         DrawRunningIcon(frame->canvas, iconCenter, iconScale, snapshot.isRunning);
     } catch (...) {
     }
@@ -438,7 +423,7 @@ D2RL::ConsoleCommandResult __cdecl Command(
 
     const std::string_view args = RunningDefense::Detail::Trim({command->args ? command->args : "", command->argsLength});
     if (!args.empty() && args != "status") {
-        ctx->WriteConsoleMessage(
+        EmitCommandMessage(
             "Usage: /runningdefense [status] (settings are configured in running-defense.toml).",
             D2RL::ConsoleMessageKind::Warning);
         return D2RL::ConsoleCommandResult::InvalidArguments;
@@ -456,25 +441,52 @@ D2RL::ConsoleCommandResult __cdecl Command(
         overrideBlockPenalty.load() ? "on" : "off",
         blockLossPercent.load(),
         showRunningIconOnSheet.load() ? "on" : "off");
-    ctx->WriteConsoleMessage(
+    EmitCommandMessage(
         message,
         admitted.load() ? D2RL::ConsoleMessageKind::Output : D2RL::ConsoleMessageKind::Warning);
     return admitted.load() ? D2RL::ConsoleCommandResult::Handled : D2RL::ConsoleCommandResult::Failed;
 }
 
+void __cdecl SdkChatCommand(const D2RL::PluginContext* callCtx, const char* args, void*) noexcept {
+    if (!ctx) return;
+    const ChatReplyScope replyScope(callCtx ? callCtx : ctx);
+    const auto length = args ? strnlen_s(args, 257) : 0;
+    if (length > 256) return;
+    const D2RL::ConsoleCommandContext command{
+        .contextSize = D2RL::ConsoleCommandContextSize,
+        .argsLength = static_cast<std::uint32_t>(length),
+        .args = args,
+        .plugin = ctx,
+    };
+    (void)Command(nullptr, &command, nullptr);
+}
+
 bool AdmitBaseGuards() noexcept {
     using namespace RunningDefense::Native;
-    if (!Hash(reinterpret_cast<HMODULE>(ctx->exeBase), ExeHash) ||
-        !Hash(GetModuleHandleW(L"D2RCore.dll"), CoreHash)) {
-        return false;
+    const struct {
+        const char* name;
+        std::uintptr_t rva;
+        const unsigned char* bytes;
+        std::uint32_t size;
+    } checks[] = {
+        {"ResolveHitRunCheck", ResolveHitRunCheckRva, ResolveHitRunCheckBytes, sizeof(ResolveHitRunCheckBytes)},
+        {"UnitsGetDefense", UnitsGetDefenseRva, UnitsGetDefenseBytes, sizeof(UnitsGetDefenseBytes)},
+        {"UnitsGetAnimMode", UnitsGetAnimModeRva, UnitsGetAnimModeBytes, sizeof(UnitsGetAnimModeBytes)},
+        {"UpdateDefenseStat", UpdateDefenseStatRva, UpdateDefenseStatBytes, sizeof(UpdateDefenseStatBytes)},
+        {"UpdateDefenseRunBranch", UpdateDefenseRunBranchRva, UpdateDefenseRunBranchBytes, sizeof(UpdateDefenseRunBranchBytes)},
+        {"WidgetFindChild", WidgetFindChildRva, WidgetFindChildBytes, sizeof(WidgetFindChildBytes)},
+        {"GetStatTextColor", GetStatTextColorRva, GetStatTextColorBytes, sizeof(GetStatTextColorBytes)},
+    };
+    for (const auto& check : checks) {
+        if (!ctx->CheckExpectedBytes(check.rva, check.bytes, check.size)) {
+            if (ctx->exeBase) {
+                D2RL::LogWarnF(ctx, "Running Defense: guard mismatch at %s (RVA 0x%llX).",
+                    check.name, static_cast<unsigned long long>(check.rva));
+            }
+            return false;
+        }
     }
-    return ctx->CheckExpectedBytes(ResolveHitRunCheckRva, ResolveHitRunCheckBytes, sizeof(ResolveHitRunCheckBytes)) &&
-           ctx->CheckExpectedBytes(UnitsGetDefenseRva, UnitsGetDefenseBytes, sizeof(UnitsGetDefenseBytes)) &&
-           ctx->CheckExpectedBytes(UnitsGetAnimModeRva, UnitsGetAnimModeBytes, sizeof(UnitsGetAnimModeBytes)) &&
-           ctx->CheckExpectedBytes(UpdateDefenseStatRva, UpdateDefenseStatBytes, sizeof(UpdateDefenseStatBytes)) &&
-           ctx->CheckExpectedBytes(UpdateDefenseRunBranchRva, UpdateDefenseRunBranchBytes, sizeof(UpdateDefenseRunBranchBytes)) &&
-           ctx->CheckExpectedBytes(WidgetFindChildRva, WidgetFindChildBytes, sizeof(WidgetFindChildBytes)) &&
-           ctx->CheckExpectedBytes(GetStatTextColorRva, GetStatTextColorBytes, sizeof(GetStatTextColorBytes));
+    return true;
 }
 
 void RestorePatches() noexcept {
@@ -509,6 +521,11 @@ void RestorePatches() noexcept {
 void Stop() noexcept {
     enabled.store(false);
     admitted.store(false);
+    if (ctx && chatService && sdkChatRegistered && chatService->unregisterCommand) {
+        (void)chatService->unregisterCommand(ctx, "runningdefense");
+    }
+    sdkChatRegistered = false;
+    chatService = nullptr;
     RestorePatches();
     if (ctx && overlay && frameHandle) {
         overlay->unregisterFrameCallback(ctx, frameHandle);
@@ -528,7 +545,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginI
         .abiVersion = D2RL_PLUGIN_ABI_VERSION,
         .id = "running-defense",
         .name = "Running Defense",
-        .version = "1.3.1+rev.1",
+        .version = "1.4.0+rev.0",
         .author = "PyreFly",
         .description = "Adjustable Defense and Block penalty while running with Character Sheet running indicator.",
         .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -650,10 +667,6 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         // Register Character Sheet running icon overlay callback.
         if (ctx->QueryService(&overlay) == D2RL::ServiceQueryResult::Success &&
             D2RL::HasOverlayServiceField(overlay, D2RL::OverlayServiceRequiredSize)) {
-            overlayClipReady.store(
-                ctx->CheckExpectedBytes(DrawListRva, DrawListBytes, sizeof(DrawListBytes)) &&
-                ctx->CheckExpectedBytes(PushClipRva, PushClipBytes, sizeof(PushClipBytes)) &&
-                ctx->CheckExpectedBytes(PopClipRva, PopClipBytes, sizeof(PopClipBytes)));
             const D2RL::Overlay::CallbackRegistration callback{
                 sizeof(callback),
                 0,
@@ -669,10 +682,20 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
             ctx->LogWarn("Running Defense: OverlayService unavailable; Character Sheet running icon disabled.");
         }
 
+        const D2RL::ChatCommandService* queriedChat{};
+        if (ctx->QueryService(&queriedChat) == D2RL::ServiceQueryResult::Success &&
+            D2RL::HasChatCommandServiceField(queriedChat, D2RL::ChatCommandServiceRequiredSize) &&
+            queriedChat->registerCommand &&
+            queriedChat->registerCommand(ctx, "runningdefense", SdkChatCommand, nullptr) == D2RL::ChatCommands::Result::Success) {
+            chatService = queriedChat;
+            sdkChatRegistered = true;
+            ctx->LogInfo("Running Defense: registered /runningdefense via SDK ChatCommandService.");
+        }
+
         admitted.store(true);
         D2RL::LogInfoF(
             ctx,
-            "Running Defense 1.3.1+rev.1: admitted (enabled=%s, defense_loss_percent=%d%%, keep=%d%%, sheet_icon=%s).",
+            "Running Defense 1.4.0+rev.0: admitted (enabled=%s, defense_loss_percent=%d%%, keep=%d%%, sheet_icon=%s).",
             settings.enabled ? "true" : "false",
             settings.defenseLossPercent,
             100 - settings.defenseLossPercent,

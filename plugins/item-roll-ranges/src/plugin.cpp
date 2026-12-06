@@ -61,11 +61,17 @@ std::atomic<bool> alwaysEnabled{false};
 D2RLChat::NativeCommands rollCommands;
 thread_local std::optional<std::uint64_t> tooltipModifiers;
 using ModifierQueryFn=std::uint64_t(__fastcall*)();
+using KeyDownFn=int(__fastcall*)(int);
 using ButtonQueryFn=std::uint64_t(__fastcall*)(void*,unsigned,unsigned);
 using WidgetTooltipFn=std::uint64_t(__fastcall*)(const char*,void*,void*,const char*);
+using QolForceOverrideFn=bool(__cdecl*)() noexcept;
+using QolObserveResultFn=void(__cdecl*)(bool) noexcept;
+using QolSetForceOverrideFn=void(__cdecl*)(QolForceOverrideFn,QolObserveResultFn) noexcept;
 ModifierQueryFn originalModifiers{};
+KeyDownFn originalKeyDown{};
 ButtonQueryFn originalButtons{};
 WidgetTooltipFn originalWidget{};
+QolSetForceOverrideFn qolBridgeSetter{};
 void** modifierSlot{};void** buttonSlot{};void** widgetSlot{};
 std::uintptr_t modifierReturn{},buttonReturn{},widgetReturn{};
 const D2RL::PluginContext* contributionContext{};
@@ -113,6 +119,49 @@ __declspec(noinline) std::uint64_t __fastcall AlwaysModifierAdapter() noexcept {
     const bool enabled=alwaysReady.load(std::memory_order_acquire) && alwaysEnabled.load();
     return RollRanges::AlwaysKeyboard(value,tooltipCaller,
         tooltipCaller && enabled && Allowed(),enabled);
+}
+bool __cdecl AlwaysButtonShouldForce() noexcept {
+    return alwaysReady.load(std::memory_order_acquire) && alwaysEnabled.load() && Allowed();
+}
+void __cdecl ObserveAlwaysButtonResult(bool) noexcept {}
+__declspec(noinline) int __fastcall AlwaysKeyDownAdapter(int vk) noexcept {
+    const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    if(coreBase && alwaysReady.load(std::memory_order_acquire) && alwaysEnabled.load() && Allowed()){
+        const auto base=reinterpret_cast<std::uintptr_t>(coreBase);
+        int which=0;
+        if(caller==base+0x52e7b1)which=1;
+        else if(caller==base+0x52e7bf)which=2;
+        else if(caller==base+0x52e7ce)which=3;
+        else if(caller==base+0x52e7ee || caller==base+0x52e7fe)which=4;
+        else if(caller==base+0x52e816)which=5;
+        else if(caller==base+0x52e889)which=6;
+        if(which!=0 && Readable(coreBase+AlwaysProfile::HotkeyBindingRva,sizeof(std::uint64_t))){
+            const auto binding=Affixes::Read<std::uint64_t>(coreBase,AlwaysProfile::HotkeyBindingRva);
+            const auto vk0=static_cast<std::uint16_t>(binding&0xffffu);
+            const auto mod0=static_cast<std::uint16_t>((binding>>16)&0xffffu);
+            const auto vk1=static_cast<std::uint16_t>((binding>>32)&0xffffu);
+            const auto mod1=static_cast<std::uint16_t>((binding>>48)&0xffffu);
+            const bool usePrimary=(vk0!=0);
+            const auto activeVk=usePrimary?vk0:vk1;
+            const auto activeMod=usePrimary?mod0:mod1;
+            if(activeVk!=0 && activeMod<=3){
+                unsigned req=0;
+                if(activeVk==0x10)req|=1u;
+                else if(activeVk==0x11)req|=2u;
+                else if(activeVk==0x12)req|=4u;
+                if(activeMod==1)req|=1u;
+                else if(activeMod==2)req|=2u;
+                else if(activeMod==3)req|=4u;
+                if(which==1)return (req&1u)!=0?1:0;
+                if(which==2)return (req&2u)!=0?1:0;
+                if(which==3)return (req&4u)!=0?1:0;
+                if(which==4)return 0;
+                if(which==5)return usePrimary?1:0;
+                if(which==6)return !usePrimary?1:0;
+            }
+        }
+    }
+    return originalKeyDown(vk);
 }
 __declspec(noinline) std::uint64_t __fastcall AlwaysForcedButtons(void* device,unsigned user,unsigned mask) noexcept {
     // The selector already qualified this query. Preserve the predecessor call
@@ -1283,23 +1332,14 @@ std::string AnnotateLevelHeader(std::string_view text,const unsigned char* data,
     }
     return HeaderText::LevelInfo(text,label,SocketHeaderAnchors(),title);
 }
-extern "C" void ObserveHeaderRequest(std::uint64_t buttons,std::uintptr_t caller,const unsigned char* frame) noexcept {
+extern "C" void ObserveHeaderRequest(std::uint64_t,std::uintptr_t caller,const unsigned char* frame) noexcept {
     fixedHeaderRequested=false;
-    const auto observedKeys=std::exchange(tooltipModifiers,std::nullopt);
+    (void)std::exchange(tooltipModifiers,std::nullopt);
     if (caller!=builderReturn || !Allowed() || RangeFromOverlay(NativeOverlay()) || !Readable(frame,0x18f0)) return;
     // Core consumes this as a byte: mov cl,1 leaves upper ECX unspecified.
-    const auto keyboard=Affixes::Read<unsigned char>(frame,0x18ec);
+    const auto keyboard=Affixes::Read<unsigned char>(frame,0x18ef);
     if (keyboard>1) return;
-    std::uint64_t keys{};
-    if (keyboard && observedKeys)keys=*observedKeys;
-    else if (keyboard) {
-        using KeyQuery=std::uint64_t(__fastcall*)();
-        if (!coreBase || !Readable(coreBase+0x6fe3b0,8)) return;
-        const auto query=Affixes::Read<KeyQuery>(coreBase,0x6fe3b0);
-        if (!query) return;
-        keys=query(); // Native modifier query, read only; no physical polling.
-    }
-    fixedHeaderRequested=FixedHeaderRequest(keyboard!=0,keys,buttons);
+    fixedHeaderRequested=(Affixes::Read<std::uint32_t>(frame,0x18e8)==1);
 
 }
 struct HeaderBuilderCacheKey {
@@ -1375,7 +1415,7 @@ int ResolveOwnerLevel(const void* source) noexcept {
 }
 std::optional<HeaderBuilderCacheKey> CaptureHeaderBuilderCacheKey(const void* b,const void* c,void* item,
     int flags,unsigned char d,unsigned char e,const void* f,const void* g,const unsigned char* frame) {
-    if(!active.load(std::memory_order_acquire) || !Readable(item,0x1be) || !Readable(frame+0x18b0,1))return {};
+    if(!active.load(std::memory_order_acquire) || !Readable(item,0x1be) || !Readable(frame+0x18a8,1))return {};
     const auto* unitBytes=static_cast<const unsigned char*>(item);
     if(Affixes::Read<unsigned>(unitBytes,0)!=4 || unitBytes[0x1bd]>=4)return {};
     const auto* itemData=Affixes::Read<const unsigned char*>(unitBytes,0x10);
@@ -1395,7 +1435,7 @@ std::optional<HeaderBuilderCacheKey> CaptureHeaderBuilderCacheKey(const void* b,
         key.countInputPresent=countBytes[8]!=0;
         if(key.countInputPresent)key.countInputValue=Affixes::Read<std::uint64_t>(countBytes,0);
     }
-    key.defenseFlag=frame[0x18b0];
+    key.defenseFlag=frame[0x18a8];
     key.ownerLevel=c?PlayerUnitLevel(c):ResolveOwnerLevel(item);
     if(c && Readable(c,0x18)){
         key.hasPlayerHeader=true;
@@ -1475,7 +1515,7 @@ NativeText* RunHeaderBuilder(bool fromBuilder,const unsigned char* frame,void* a
             }
         } catch (...) { }
     }
-    if (!scoped || !TextReadable(result,true) || !Readable(frame+0x18b0,1)) return result;
+    if (!scoped || !TextReadable(result,true) || !Readable(frame+0x18a8,1)) return result;
     try {
         const auto* unit=static_cast<const unsigned char*>(item);
         if (!Readable(unit,0x1be) || Affixes::Read<unsigned>(unit,0)!=4 || unit[0x1bd]>=4) return result;
@@ -1508,7 +1548,7 @@ NativeText* RunHeaderBuilder(bool fromBuilder,const unsigned char* frame,void* a
             if(pos!=std::string::npos && changed.find(needle,pos+1)==std::string::npos)
                 changed.replace(pos,needle.size(),propOverflow.full);
         }
-        if (frame[0x18b0] && value) {
+        if (frame[0x18a8] && value) {
             // Core will publish its range replacement next. Keep only an owned
             // text proof and receiver identity; no item/stat/table pointers.
             if (changed.size()<=65536)
@@ -1584,14 +1624,14 @@ void* SourceFromOverlay(const void* overlay,void* item) noexcept {
 }
 const void* NativeOverlay() noexcept {
     // Mirrors Core's existing range formatter TLS lookup.
-    if (!coreBase || !Readable(coreBase+0x7df224,4)) return nullptr;
-    const auto index=Affixes::Read<std::uint32_t>(coreBase,0x7df224);
+    if (!coreBase || !Readable(coreBase+0x9bf4a4,4)) return nullptr;
+    const auto index=Affixes::Read<std::uint32_t>(coreBase,0x9bf4a4);
     if (index>=1088) return nullptr;
     auto slots=reinterpret_cast<void**>(__readgsqword(0x58));
     if (!Readable(slots+index,8)) return nullptr;
     const auto block=static_cast<const unsigned char*>(slots[index]);
-    if (!block || !Readable(block+0x1840,8)) return nullptr;
-    return Affixes::Read<const void*>(block,0x1840);
+    if (!block || !Readable(block+0x1e98,8)) return nullptr;
+    return Affixes::Read<const void*>(block,0x1e98);
 }
 bool RangeFromOverlay(const void* overlay) noexcept {
     if (!Readable(overlay,16)) return false;
@@ -1625,7 +1665,7 @@ void TraceProperties(unsigned annotated,unsigned unmatched,const char* actual,co
         try { seen.emplace_back(actual); } catch (...) { return; }
         char message[14000]{};
         const int n=std::snprintf(message,sizeof(message),
-            "v1.3.1+rev.61 properties annotated=%u unmatched=%u labeled=%u captured=%u\r\nACTUAL: %.4095s\r\nRANGED: %.4095s\r\nRESULT: %.4095s\r\n",annotated,unmatched,labeled,captured,actual,ranged,result);
+            "v1.4.0+rev.0 properties annotated=%u unmatched=%u labeled=%u captured=%u\r\nACTUAL: %.4095s\r\nRANGED: %.4095s\r\nRESULT: %.4095s\r\n",annotated,unmatched,labeled,captured,actual,ranged,result);
         if (n<=0 || n>=static_cast<int>(sizeof(message))) return;
         HANDLE file=CreateFileW(diagnosticPath,FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (file==INVALID_HANDLE_VALUE) return;
@@ -2010,7 +2050,7 @@ std::uint64_t RunPropertiesAdapter(std::uintptr_t callerAddr,bool allowed,void* 
     int state1,int state2,int flags,int extra,const void* definitions,void* count) noexcept {
     const bool callerMatches=callerAddr==propertiesReturn;
     if(!callerMatches && !rendering && active.load(std::memory_order_acquire) && coreBase &&
-       callerAddr==reinterpret_cast<std::uintptr_t>(coreBase)+0x379f7f){
+       callerAddr==reinterpret_cast<std::uintptr_t>(coreBase)+0x42690f){
         if(const auto cached=TryPossibleRollProperties(item,output,capacity,mode,state1,state2,flags,extra,definitions,count))
             return *cached;
     }
@@ -2114,8 +2154,8 @@ bool VerifyProviderImage(HMODULE module) noexcept {
     return nt.Signature == IMAGE_NT_SIGNATURE &&
            nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
            nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
-           nt.FileHeader.TimeDateStamp == 0x6AB37824u &&
-           nt.OptionalHeader.SizeOfImage == 0x12E0000u;
+           nt.FileHeader.TimeDateStamp == 0x6B0F6E5Bu &&
+           nt.OptionalHeader.SizeOfImage == 0x170F000u;
 }
 bool Exchange(void** slot, void* expected, void* replacement) noexcept {
     // Aligned data pointers only; no executable bytes or game input state are patched.
@@ -2131,40 +2171,50 @@ bool Exchange(void** slot, void* expected, void* replacement) noexcept {
 void RestoreAlways() noexcept {
     alwaysReady.store(false,std::memory_order_release);
     tooltipModifiers.reset();
+    if(qolBridgeSetter){qolBridgeSetter(nullptr,nullptr);qolBridgeSetter=nullptr;}
     if(modifierSlot)Exchange(modifierSlot,reinterpret_cast<void*>(&AlwaysModifierAdapter),reinterpret_cast<void*>(originalModifiers));
     if(buttonSlot)Exchange(buttonSlot,reinterpret_cast<void*>(&AlwaysButtonAdapter),reinterpret_cast<void*>(originalButtons));
     if(widgetSlot)Exchange(widgetSlot,reinterpret_cast<void*>(&AlwaysWidgetAdapter),reinterpret_cast<void*>(originalWidget));
 }
 bool InstallAlways(const unsigned char* base,const unsigned char* game,const D2RL::PluginContext* context) noexcept {
-    if(!Match(base,0x8195da,AlwaysProfile::KeyboardCall,sizeof(AlwaysProfile::KeyboardCall)) ||
-       !Readable(base+AlwaysProfile::KeyboardSlot,8) || !Readable(base+AlwaysProfile::ControllerSlot,8))return false;
-    modifierSlot=reinterpret_cast<void**>(const_cast<unsigned char*>(base)+AlwaysProfile::KeyboardSlot);
-    buttonSlot=reinterpret_cast<void**>(const_cast<unsigned char*>(base)+AlwaysProfile::ControllerSlot);
-    originalModifiers=reinterpret_cast<ModifierQueryFn>(*modifierSlot);
-    originalButtons=reinterpret_cast<ButtonQueryFn>(*buttonSlot);
-    // The observed entries can retain QOL's existing native detours. Refuse
-    // unknown slot targets instead of assuming another callback's ABI/lifetime.
-    if(reinterpret_cast<const void*>(originalModifiers)!=game+0x1209fa0 ||
-       reinterpret_cast<const void*>(originalButtons)!=game+0x13ca70 ||
-       !Executable(reinterpret_cast<void*>(originalModifiers)) || !Executable(reinterpret_cast<void*>(originalButtons)))return false;
-    modifierReturn=reinterpret_cast<std::uintptr_t>(base)+AlwaysProfile::KeyboardReturn;
-    buttonReturn=reinterpret_cast<std::uintptr_t>(base)+AlwaysProfile::ControllerReturn;
-    if(!Exchange(modifierSlot,reinterpret_cast<void*>(originalModifiers),reinterpret_cast<void*>(&AlwaysModifierAdapter)) ||
-       !Exchange(buttonSlot,reinterpret_cast<void*>(originalButtons),reinterpret_cast<void*>(&AlwaysButtonAdapter))){
+    modifierSlot=buttonSlot=widgetSlot=nullptr;
+    if(!context || !context->GetApi() || !context->GetApi()->installInlineHook)return false;
+    if(!Match(base,AlwaysProfile::KeyboardHoldHeadRva,AlwaysProfile::KeyboardHoldHead,sizeof(AlwaysProfile::KeyboardHoldHead)) ||
+       !Match(base,AlwaysProfile::KeyboardHoldPrimRva,AlwaysProfile::KeyboardHoldPrim,sizeof(AlwaysProfile::KeyboardHoldPrim)) ||
+       !Match(base,AlwaysProfile::KeyboardHoldSecRva,AlwaysProfile::KeyboardHoldSec,sizeof(AlwaysProfile::KeyboardHoldSec)) ||
+       !Match(base,AlwaysProfile::ControllerCallRva,AlwaysProfile::ControllerCall,sizeof(AlwaysProfile::ControllerCall)) ||
+       !Readable(base+AlwaysProfile::HotkeyBindingRva,sizeof(std::uint64_t)) ||
+       !Match(game,0x120a100,AlwaysProfile::KeyDownEntry,sizeof(AlwaysProfile::KeyDownEntry)))return false;
+
+    bool controllerReady=false;
+    if(const auto qol=GetModuleHandleW(L"Controller QOL Updates.dll")){
+        if(const auto setter=reinterpret_cast<QolSetForceOverrideFn>(GetProcAddress(qol,"QolNativeRangesSetForceOverride"))){
+            setter(&AlwaysButtonShouldForce,&ObserveAlwaysButtonResult);
+            qolBridgeSetter=setter;
+            buttonReturn=reinterpret_cast<std::uintptr_t>(base)+AlwaysProfile::ControllerReturn;
+            controllerReady=true;
+        }
+    }
+    if(!controllerReady){
+        if(!Match(game,0x13ca70,AlwaysProfile::ControllerEntry,sizeof(AlwaysProfile::ControllerEntry)))return false;
+        buttonReturn=reinterpret_cast<std::uintptr_t>(base)+AlwaysProfile::ControllerReturn;
+        if(!context->InstallInlineHook(0x13ca70,AlwaysProfile::ControllerEntry,static_cast<std::uint32_t>(sizeof(AlwaysProfile::ControllerEntry)),
+                reinterpret_cast<void*>(&AlwaysButtonAdapter),reinterpret_cast<void**>(&originalButtons))){
+            RestoreAlways();return false;
+        }
+    }
+    if(!context->InstallInlineHook(0x120a100,AlwaysProfile::KeyDownEntry,static_cast<std::uint32_t>(sizeof(AlwaysProfile::KeyDownEntry)),
+            reinterpret_cast<void*>(&AlwaysKeyDownAdapter),reinterpret_cast<void**>(&originalKeyDown))){
         RestoreAlways();return false;
     }
     // Hint suppression is independent: a conflicting UI owner keeps its own
     // footer rather than disabling proven native range requests.
-    if(Match(base,0x8191fb,AlwaysProfile::WidgetCall,sizeof(AlwaysProfile::WidgetCall)) &&
+    if(Match(base,AlwaysProfile::WidgetCallRva,AlwaysProfile::WidgetCall,sizeof(AlwaysProfile::WidgetCall)) &&
        Match(base,AlwaysProfile::HintKeyRva,reinterpret_cast<const unsigned char*>(AlwaysProfile::HintKey),sizeof(AlwaysProfile::HintKey)) &&
-       Match(game,0x843ca0,AlwaysProfile::WidgetEntry,sizeof(AlwaysProfile::WidgetEntry)) &&
-       Readable(base+AlwaysProfile::WidgetSlot,8)){
-        widgetSlot=reinterpret_cast<void**>(const_cast<unsigned char*>(base)+AlwaysProfile::WidgetSlot);
-        originalWidget=reinterpret_cast<WidgetTooltipFn>(*widgetSlot);
+       Match(game,0x843ca0,AlwaysProfile::WidgetEntry,sizeof(AlwaysProfile::WidgetEntry))){
         widgetReturn=reinterpret_cast<std::uintptr_t>(base)+AlwaysProfile::WidgetReturn;
-        if(reinterpret_cast<const void*>(originalWidget)!=game+0x843ca0 ||
-           !Exchange(widgetSlot,reinterpret_cast<void*>(originalWidget),reinterpret_cast<void*>(&AlwaysWidgetAdapter))){
-            Exchange(widgetSlot,reinterpret_cast<void*>(&AlwaysWidgetAdapter),reinterpret_cast<void*>(originalWidget));
+        if(!context->InstallInlineHook(0x843ca0,AlwaysProfile::WidgetEntry,static_cast<std::uint32_t>(sizeof(AlwaysProfile::WidgetEntry)),
+                reinterpret_cast<void*>(&AlwaysWidgetAdapter),reinterpret_cast<void**>(&originalWidget))){
             context->LogWarn("Item Roll Ranges: optional always-show hint filter refused; native footer retained.");
         }
     }else context->LogWarn("Item Roll Ranges: optional always-show hint witnesses refused; native footer retained.");
@@ -2236,12 +2286,15 @@ bool Install(const D2RL::PluginContext* context) noexcept {
     if (!IsSupportedBuildVersion(context->buildVersion)) { context->LogWarn("Item Roll Ranges: unsupported D2R build version; no adapters installed."); return false; }
     const auto core = GetModuleHandleW(L"D2RCore.dll");
     if (!core) { context->LogError("Item Roll Ranges: D2RCore.dll is not loaded."); return false; }
-    if (!VerifyProviderImage(core)) { context->LogError("Item Roll Ranges: unsupported D2RCore PE fingerprint; requires the qualified 1.3.1-beta build. No adapters installed."); return false; }
+    if (!VerifyProviderImage(core)) { context->LogError("Item Roll Ranges: unsupported D2RCore PE fingerprint; requires the qualified 1.4.0-beta build. No adapters installed."); return false; }
+    if (!context->GetApi()->installInlineHook || !context->GetApi()->checkExpectedBytes) {
+        context->LogError("Item Roll Ranges: D2RLoader InstallInlineHook API unavailable."); return false;
+    }
     auto* base = reinterpret_cast<unsigned char*>(core);
     // This profile is tied to the installed provider; all dependencies are
-    // fingerprinted before publishing either pointer. See docs/NATIVE-CONTRACT.md.
-    if (GetProcAddress(core, "BuildItemTooltipWithStatRanges") != reinterpret_cast<FARPROC>(base+0x819530) ||
-        GetProcAddress(core, "FormatItemPropertiesWithTooltipOverlay") != reinterpret_cast<FARPROC>(base+0x81d4b0)) return false;
+    // fingerprinted before installing any detour. See docs/NATIVE-CONTRACT.md.
+    if (GetProcAddress(core, "BuildItemTooltipWithStatRanges") != reinterpret_cast<FARPROC>(base+0xa0d280) ||
+        GetProcAddress(core, "FormatItemPropertiesWithTooltipOverlay") != reinterpret_cast<FARPROC>(base+0xa0d8b0)) return false;
     using namespace ProviderProfile;
     if (!Match(base, SelectionRva, Selection, sizeof(Selection)) ||
         !Match(base, ControllerCallRva, ControllerCall, sizeof(ControllerCall)) ||
@@ -2256,7 +2309,6 @@ bool Install(const D2RL::PluginContext* context) noexcept {
         !Match(base, SingleObserverCallerRva, SingleObserverCaller, sizeof(SingleObserverCaller)) ||
         !Match(base, EligibleCallerRva, EligibleCaller, sizeof(EligibleCaller)) ||
         !Match(base, ActualPairCallerRva, ActualPairCaller, sizeof(ActualPairCaller))) { context->LogError("Item Roll Ranges: live Core instruction witness mismatch; possible native-hook conflict."); return false; }
-    if (!Readable(base+0x702ae0, 8) || !Readable(base+0x6fe3b0, 8) || !Readable(base+0x6fe470, 8) || !Readable(base+0x704490,8)) return false;
     coreBase=base;
     nativeSocketCapacity=Match(base,HeaderProfile::SocketCapacityRva,HeaderProfile::SocketCapacity,sizeof(HeaderProfile::SocketCapacity)) &&
         Match(base,HeaderProfile::SocketLabelCallerRva,HeaderProfile::SocketLabelCaller,sizeof(HeaderProfile::SocketLabelCaller)) &&
@@ -2296,15 +2348,11 @@ bool Install(const D2RL::PluginContext* context) noexcept {
        !D2RL::HasDataTableServiceField(contributionTables,D2RL::DataTableServiceRequiredSize))contributionTables=nullptr;
     if(!contributionTables)context->LogWarn("Item Roll Ranges: optional active table service unavailable; rune/gem/corruption source breakdowns retained as native output.");
     if(!contributionsReady.load())context->LogWarn("Item Roll Ranges: optional contribution witnesses refused; existing ranges retained.");
-    for (const auto& witness:VisibilityProfile::Witnesses)
-        if (!Match(witness.core?base:game,witness.rva,witness.bytes,witness.size)) {
-            context->LogError("Item Roll Ranges: tooltip visibility witness mismatch.");return false;
-        }
-    if (!Readable(base+0x702260,8)) return false;
-    uniqueRowSlot=reinterpret_cast<void**>(base+0x702260);
-    originalUniqueRow=reinterpret_cast<UniqueRowFn>(*uniqueRowSlot);
-    if (reinterpret_cast<const void*>(originalUniqueRow)!=game+0x194320) return false;
-    visibilityTablesSlot=reinterpret_cast<void**>(base+0x701e70);
+    // D2RCore 1.4.0-beta natively exposes Unique/Set roll rows (no row[0x2c]&8 filter);
+    // leave VisibilityProfile slots untouched under Protected Core.
+    uniqueRowSlot=nullptr;
+    visibilityTablesSlot=nullptr;
+    originalUniqueRow=nullptr;
     for (const auto& witness:HeaderProfile::Witnesses)
         if (!Match(witness.core?base:game,witness.rva,witness.bytes,witness.size)) {
             context->LogError("Item Roll Ranges: Defense header instruction witness mismatch."); return false;
@@ -2313,28 +2361,18 @@ bool Install(const D2RL::PluginContext* context) noexcept {
         if (!Match(witness.core?base:game,witness.rva,witness.bytes,witness.size)) {
             context->LogError("Item Roll Ranges: weapon header instruction witness mismatch."); return false;
         }
-    if (!Readable(base+0x7044e8,8)) return false;
-    damageSlot=reinterpret_cast<void**>(base+0x7044e8);
-    originalDamage=reinterpret_cast<DamageFn>(*damageSlot);
-    damageReturn=reinterpret_cast<std::uintptr_t>(base)+0x816936;
-    if (reinterpret_cast<const void*>(originalDamage)!=game+0x2c0fb0) {
-        context->LogError("Item Roll Ranges: weapon damage formatter slot conflict."); return false;
-    }
-    if (!Readable(base+0x704430,8) || !Readable(base+0x6fdbd8,8) || !Readable(base+0x702230,8)) return false;
-    builderSlot=reinterpret_cast<void**>(base+0x704430);
-    assignSlot=reinterpret_cast<void**>(base+0x6fdbd8);
-    originalBuilder=reinterpret_cast<BuilderFn>(*builderSlot);
-    originalAssign=reinterpret_cast<AssignFn>(*assignSlot);
-    getArmor=*reinterpret_cast<ArmorFn*>(base+0x702230);
-    lookupHeader=reinterpret_cast<LookupFn>(base+0x387d60);
-    if (reinterpret_cast<const void*>(originalBuilder)!=game+0x2bd480 ||
-        reinterpret_cast<const void*>(originalAssign)!=game+0x80cf0 ||
-        reinterpret_cast<const void*>(getArmor)!=game+0x314110 ||
+    damageSlot=nullptr;
+    damageReturn=reinterpret_cast<std::uintptr_t>(base)+0xa0a4b6;
+    builderSlot=nullptr;
+    assignSlot=nullptr;
+    getArmor=reinterpret_cast<ArmorFn>(const_cast<unsigned char*>(game)+0x314110);
+    lookupHeader=reinterpret_cast<LookupFn>(base+0x435450);
+    if (!Executable(reinterpret_cast<void*>(getArmor)) ||
         !Executable(reinterpret_cast<void*>(lookupHeader))) {
-        context->LogError("Item Roll Ranges: Defense header slot conflict."); return false;
+        context->LogError("Item Roll Ranges: Defense header helper conflict."); return false;
     }
-    builderReturn=reinterpret_cast<std::uintptr_t>(base)+0x81a360;
-    assignReturn=reinterpret_cast<std::uintptr_t>(base)+0x81a6bd;
+    builderReturn=reinterpret_cast<std::uintptr_t>(base)+0x420048;
+    assignReturn=reinterpret_cast<std::uintptr_t>(base)+0x42038d;
     socketAssignReturn=nativeSocketCapacity && Match(base,HeaderProfile::SocketAssignCallerRva,HeaderProfile::SocketAssignCaller,sizeof(HeaderProfile::SocketAssignCaller))?
         reinterpret_cast<std::uintptr_t>(base)+HeaderProfile::SocketAssignReturnRva:0;
     for (const auto& witness:AffixProfile::Witnesses)
@@ -2345,39 +2383,40 @@ bool Install(const D2RL::PluginContext* context) noexcept {
         if (!Match(witness.core?base:game,witness.rva,witness.bytes,witness.size)) { context->LogError("Item Roll Ranges: special damage formatter witness mismatch."); return false; }
     for (const auto& witness:UniqueRangeProfile::Witnesses)
         if (!Match(game,witness.rva,witness.bytes,witness.size)) { context->LogError("Item Roll Ranges: unique scalar range witness mismatch."); return false; }
-    if (!Readable(base+0x7043a0,8)) return false;
-    specialSlot=reinterpret_cast<void**>(base+0x7043a0);
-    originalSpecial=reinterpret_cast<SpecialFn>(*specialSlot);
-    if (reinterpret_cast<const void*>(originalSpecial)!=game+0x2db800) {
-        context->LogError("Item Roll Ranges: special damage formatter slot conflict."); return false;
+    specialSlot=nullptr;
+    specialReturn=reinterpret_cast<std::uintptr_t>(base)+0x4cddf6;
+    rangeHelperSlot=nullptr;
+    rangeHelperReturn=reinterpret_cast<std::uintptr_t>(base)+0x4cded2;
+    rangeHelperActualReturn=reinterpret_cast<std::uintptr_t>(base)+0x4cdf1d;
+    singleSlot=nullptr;
+    getTables=reinterpret_cast<TablesFn>(const_cast<unsigned char*>(game)+0x300a90);
+    eligibleAffix=reinterpret_cast<EligibleFn>(const_cast<unsigned char*>(game)+0x3d4220);
+    if (!Executable(reinterpret_cast<void*>(getTables)) ||
+        !Executable(reinterpret_cast<void*>(eligibleAffix))) { context->LogError("Item Roll Ranges: affix/formatter helper conflict."); return false; }
+    singleReturn=reinterpret_cast<std::uintptr_t>(base)+0x4ce10a;
+    propertiesSlot=nullptr;
+    propertiesReturn=reinterpret_cast<std::uintptr_t>(base)+0xa0d93b;
+    testPanel = reinterpret_cast<PanelFn>(const_cast<unsigned char*>(game)+0x0ce500);
+    if (!AdmitPropertyFormatter(game,game+0x2dc4b0)) {
+        context->LogError("Item Roll Ranges: property formatter entry conflict; unknown predecessors are unsupported.");return false;
     }
-    specialReturn=reinterpret_cast<std::uintptr_t>(base)+0x3e7fd6;
-    if (!Readable(base+0x7043e8,8) || !Readable(base+0x701e70,8) || !Readable(base+0x6ff370,8)) return false;
-    if (!Readable(base+0x704400,8)) return false;
-    rangeHelperSlot=reinterpret_cast<void**>(base+0x704400);
-    originalRangeHelper=reinterpret_cast<RangeHelperFn>(*rangeHelperSlot);
-    if (reinterpret_cast<const void*>(originalRangeHelper)!=game+0x2d6330) {
-        context->LogError("Item Roll Ranges: native range-helper slot target conflict."); return false;
+    if (!Executable(reinterpret_cast<void*>(testPanel))) return false;
+    constexpr unsigned char kBuilderEntry[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xac,0x24,0xf8,0xb1,0xff,0xff};
+    constexpr unsigned char kAssignEntry[]={0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18};
+    constexpr unsigned char kDamageEntry[]={0x48,0x89,0x5c,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56};
+    constexpr unsigned char kSpecialEntry[]={0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8d,0xac,0x24,0x60,0xfd,0xff,0xff};
+    constexpr unsigned char kRangeHelperEntry[]={0x40,0x56,0x57,0x41,0x54,0x41,0x57,0x48,0x81,0xec,0x88,0x00,0x00,0x00};
+    constexpr unsigned char kSingleEntry[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xac,0x24,0x78,0xf6,0xff,0xff};
+    constexpr unsigned char kPropertiesEntry[]={0x48,0x89,0x5c,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
+    if (!Match(game,0x2bd480,kBuilderEntry,sizeof(kBuilderEntry)) ||
+        !Match(game,0x080cf0,kAssignEntry,sizeof(kAssignEntry)) ||
+        !Match(game,0x2c0fb0,kDamageEntry,sizeof(kDamageEntry)) ||
+        !Match(game,0x2db800,kSpecialEntry,sizeof(kSpecialEntry)) ||
+        !Match(game,0x2d6330,kRangeHelperEntry,sizeof(kRangeHelperEntry)) ||
+        !Match(game,0x2d6520,kSingleEntry,sizeof(kSingleEntry)) ||
+        !Match(game,0x2dc4b0,kPropertiesEntry,sizeof(kPropertiesEntry))) {
+        context->LogError("Item Roll Ranges: game formatter prologue mismatch; possible native-hook conflict.");return false;
     }
-    rangeHelperReturn=reinterpret_cast<std::uintptr_t>(base)+0x3e80b2;
-    rangeHelperActualReturn=reinterpret_cast<std::uintptr_t>(base)+0x3e80fd;
-    singleSlot=reinterpret_cast<void**>(base+0x7043e8);
-    originalSingle=reinterpret_cast<SingleFn>(*singleSlot);
-    getTables=*reinterpret_cast<TablesFn*>(base+0x701e70);
-    eligibleAffix=*reinterpret_cast<EligibleFn*>(base+0x6ff370);
-    if (reinterpret_cast<const void*>(originalSingle)!=game+0x2d6520 ||
-        reinterpret_cast<const void*>(getTables)!=game+0x300a90 ||
-        reinterpret_cast<const void*>(eligibleAffix)!=game+0x3d4220) { context->LogError("Item Roll Ranges: affix/formatter slot target conflict."); return false; }
-    singleReturn=reinterpret_cast<std::uintptr_t>(base)+0x3e82ea;
-    propertiesSlot=reinterpret_cast<void**>(base+0x704490);
-    originalProperties=reinterpret_cast<PropertiesFn>(*propertiesSlot);
-    propertiesReturn=reinterpret_cast<std::uintptr_t>(base)+0x81d53b;
-    testPanel = *reinterpret_cast<PanelFn*>(base+0x702ae0);
-    if (!AdmitPropertyFormatter(game,reinterpret_cast<void*>(originalProperties))) {
-        context->LogError("Item Roll Ranges: property formatter target/entry conflict; unknown predecessors are unsupported.");return false;
-    }
-    if (
-        !Executable(reinterpret_cast<void*>(testPanel))) return false;
     // A delayed caller can have fetched our pointer before Restore. Pinning
     // keeps code/original targets available until process exit after unload.
     HMODULE pinned{};
@@ -2393,16 +2432,14 @@ bool Install(const D2RL::PluginContext* context) noexcept {
             swprintf_s(diagnosticPath,L"%s\\logs\\item-roll-ranges-format.log",modulePath);
         }
     }
-    if (!Exchange(uniqueRowSlot,reinterpret_cast<void*>(originalUniqueRow),reinterpret_cast<void*>(&UniqueVisibilityAdapter)) ||
-        !Exchange(visibilityTablesSlot,reinterpret_cast<void*>(getTables),reinterpret_cast<void*>(&SetVisibilityAdapter)) ||
-        !Exchange(specialSlot,reinterpret_cast<void*>(originalSpecial),reinterpret_cast<void*>(&SpecialAdapter)) ||
-        !Exchange(damageSlot,reinterpret_cast<void*>(originalDamage),reinterpret_cast<void*>(&DamageAdapter)) ||
-        !Exchange(builderSlot,reinterpret_cast<void*>(originalBuilder),reinterpret_cast<void*>(&HeaderBuilderEntry)) ||
-        !Exchange(assignSlot,reinterpret_cast<void*>(originalAssign),reinterpret_cast<void*>(&HeaderAssignAdapter)) ||
-        !Exchange(rangeHelperSlot,reinterpret_cast<void*>(originalRangeHelper),reinterpret_cast<void*>(&RangeHelperAdapter)) ||
-        !Exchange(singleSlot,reinterpret_cast<void*>(originalSingle),reinterpret_cast<void*>(&SingleAdapter)) ||
-        !Exchange(propertiesSlot,reinterpret_cast<void*>(originalProperties),reinterpret_cast<void*>(&PropertiesAdapter))) {
-        context->LogError("Item Roll Ranges: pointer publication failed; restoring owned slots.");
+    if (!context->InstallInlineHook(0x2db800,kSpecialEntry,static_cast<std::uint32_t>(sizeof(kSpecialEntry)),reinterpret_cast<void*>(&SpecialAdapter),reinterpret_cast<void**>(&originalSpecial)) ||
+        !context->InstallInlineHook(0x2c0fb0,kDamageEntry,static_cast<std::uint32_t>(sizeof(kDamageEntry)),reinterpret_cast<void*>(&DamageAdapter),reinterpret_cast<void**>(&originalDamage)) ||
+        !context->InstallInlineHook(0x2bd480,kBuilderEntry,static_cast<std::uint32_t>(sizeof(kBuilderEntry)),reinterpret_cast<void*>(&HeaderBuilderEntry),reinterpret_cast<void**>(&originalBuilder)) ||
+        !context->InstallInlineHook(0x080cf0,kAssignEntry,static_cast<std::uint32_t>(sizeof(kAssignEntry)),reinterpret_cast<void*>(&HeaderAssignAdapter),reinterpret_cast<void**>(&originalAssign)) ||
+        !context->InstallInlineHook(0x2d6330,kRangeHelperEntry,static_cast<std::uint32_t>(sizeof(kRangeHelperEntry)),reinterpret_cast<void*>(&RangeHelperAdapter),reinterpret_cast<void**>(&originalRangeHelper)) ||
+        !context->InstallInlineHook(0x2d6520,kSingleEntry,static_cast<std::uint32_t>(sizeof(kSingleEntry)),reinterpret_cast<void*>(&SingleAdapter),reinterpret_cast<void**>(&originalSingle)) ||
+        !context->InstallInlineHook(0x2dc4b0,kPropertiesEntry,static_cast<std::uint32_t>(sizeof(kPropertiesEntry)),reinterpret_cast<void*>(&PropertiesAdapter),reinterpret_cast<void**>(&originalProperties))) {
+        context->LogError("Item Roll Ranges: inline hook installation failed; keeping adapters inactive.");
         Restore();
         return false;
     }
@@ -2412,7 +2449,7 @@ bool Install(const D2RL::PluginContext* context) noexcept {
     active.store(true, std::memory_order_release);
     context->LogInfo(propertySourcesReady.load()?"Item Roll Ranges: active linked-property/runeword source model admitted.":"Item Roll Ranges: active linked-property/runeword source model unavailable.");
     context->LogInfo(alwaysReady.load() && alwaysEnabled.load()?"Item Roll Ranges display mode: always show ranges.":"Item Roll Ranges display mode: native Ctrl/controller hold.");
-    context->LogInfo("Item Roll Ranges 1.3.1+rev.61 by PyreFly: Ctrl / RT(R2), or QOL range override; inventory, stash, Cube and vendor only. Actual values, native ranges, named P/S tiers and guarded stacked-damage details. Unsupported or ambiguous provenance is omitted.");
+    context->LogInfo("Item Roll Ranges 1.4.0+rev.0 by PyreFly: Ctrl / RT(R2), or QOL range override; inventory, stash, Cube and vendor only. Actual values, native ranges, named P/S tiers and guarded stacked-damage details. Unsupported or ambiguous provenance is omitted.");
     return true;
 }
 }
@@ -2439,7 +2476,7 @@ void SyncAlwaysShowSetting(bool value) noexcept {
 
 D2RL_PLUGIN_EXPORT const D2RL::PluginInfo* __cdecl D2RLoaderGetPluginInfo() noexcept {
     static const D2RL::PluginInfo info{sizeof(D2RL::PluginInfo), D2RL_PLUGIN_ABI_VERSION,
-        "item-roll-ranges", "Item Roll Ranges", "1.3.1+rev.61", "PyreFly",
+        "item-roll-ranges", "Item Roll Ranges", "1.4.0+rev.0", "PyreFly",
         "Hold Ctrl or RT/R2 (R1/RB with Controller QOL) for native item stat ranges in item-management screens.",
         D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks, {}};
     return &info;

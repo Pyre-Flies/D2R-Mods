@@ -1,6 +1,5 @@
 #include "runtime.h"
 #include "settings.h"
-#include "hash.h"
 #include <D2RLPlugin/api.h>
 #include <D2RLChat/native_commands.h>
 #include <mutex>
@@ -11,6 +10,19 @@ DayNight::Runtime runtime;
 DayNight::Preview preview;
 DayNight::Settings settings;
 D2RLChat::NativeCommands chatCommands;
+const D2RL::ChatCommandService* chatService{};
+bool sdkChatRegistered{};
+thread_local const D2RL::PluginContext* activeChatReplyCtx{};
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* callCtx) noexcept : previous(activeChatReplyCtx) {
+        activeChatReplyCtx = callCtx;
+    }
+    ~ChatReplyScope() { activeChatReplyCtx = previous; }
+};
+struct TimeOfDayPacket { float blend; int period; };
+using GameCallerFn = void(__fastcall*)(void*, const TimeOfDayPacket*);
+void* originalGameCaller{};
 std::mutex commandMutex;
 const D2RL::PluginContext* pluginContext{};
 const D2RL::ThreadService* uiThreads{};
@@ -24,7 +36,31 @@ bool lastStatusValid{};
 void Reply(const char* text,bool warning=false) noexcept {
     if(!pluginContext)return;
     pluginContext->WriteConsoleMessage(text,warning?D2RL::ConsoleMessageKind::Warning:D2RL::ConsoleMessageKind::Output);
+    if(activeChatReplyCtx && chatService && chatService->reply && text && *text) {
+        (void)chatService->reply(activeChatReplyCtx, text);
+    }
     if(warning)pluginContext->LogWarn(text);
+}
+void __fastcall GameCallerHook(void* a1, const TimeOfDayPacket* packet) noexcept {
+    if(!runtime.HookEnabled() || !packet || !pluginContext || !pluginContext->exeBase) {
+        if(originalGameCaller) reinterpret_cast<GameCallerFn>(originalGameCaller)(a1, packet);
+        return;
+    }
+    __try {
+        const auto renderer = reinterpret_cast<uintptr_t(__fastcall*)()>(
+            pluginContext->exeBase + DayNight::Profile::RendererGetterRva)();
+        if(renderer >= 65536) {
+            unsigned char overrideTime{};
+            if(DayNight::Read(renderer + DayNight::Profile::RendererOverrideOffset, &overrideTime, 1) && overrideTime == 0) {
+                reinterpret_cast<void(__fastcall*)(void*, float, int)>(
+                    pluginContext->exeBase + DayNight::Profile::NativeSetterRva)(
+                    reinterpret_cast<void*>(renderer + DayNight::Profile::RendererEnvironmentOffset),
+                    packet->blend,
+                    packet->period);
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 void __cdecl RunPending(const D2RL::PluginContext*,void*) noexcept;
 bool QueuePending() noexcept {
@@ -76,16 +112,14 @@ void __cdecl RunPending(const D2RL::PluginContext* context,void*) noexcept {
 }
 void Status() noexcept {
     DayNight::Preview::Observation observed{};
-    unsigned char gate{},noDebug{};
+    unsigned char noDebug{};
     const bool sampled=preview.Inspect(observed);
     DayNight::Read(pluginContext->exeBase+DayNight::Profile::NativeNoDebugRva,&noDebug,1);
-    const auto core=reinterpret_cast<uintptr_t>(GetModuleHandleW(L"D2RCore.dll"));
-    if(core)DayNight::Read(core+DayNight::Profile::CoreSafetyFlagRva,&gate,1);
     char message[320]{};
-    std::snprintf(message,sizeof(message),"Day Night Cycle: %s; mode=%s%s; renderer stage=%d blend=%.4f override=%u; changed=%s; coreGate=%u debug=%s.",
+    std::snprintf(message,sizeof(message),"Day Night Cycle: %s; mode=%s%s; renderer stage=%d blend=%.4f override=%u; changed=%s; coreGate=0 debug=%s.",
         runtime.Enabled()?"on":"off",DayNight::ModeName(settings.mode),pending.active?" (change pending)":"",
         sampled?observed.Stage():-1,sampled?observed.Blend():0.0f,sampled?observed.overrideTime:0,
-        !sampled?"unavailable":!lastStatusValid?"first sample":observed==lastStatus?"no":"yes",gate&1,noDebug?"off":"on");
+        !sampled?"unavailable":!lastStatusValid?"first sample":observed==lastStatus?"no":"yes",noDebug?"off":"on");
     lastStatus=observed;lastStatusValid=sampled;Reply(message);pluginContext->LogInfo(message);
 }
 D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::ConsoleCommandContext* command,void*) noexcept {
@@ -125,15 +159,31 @@ void ChatCommand(const char* args,void*) noexcept {
         .argsLength=static_cast<uint32_t>(length),.args=args,.plugin=pluginContext};
     Command(nullptr,&command,nullptr);
 }
+void __cdecl SdkChatCommand(const D2RL::PluginContext* callCtx,const char* args,void*) noexcept {
+    const ChatReplyScope replyScope(callCtx ? callCtx : pluginContext);
+    ChatCommand(args,nullptr);
+}
 void ChatHelp(const char*,void*) noexcept {Reply(CommandHelp);}
-bool RegisterChat(){return chatCommands.Start(pluginContext) && chatCommands.Register("daynight",ChatCommand,nullptr,CommandHelp,ChatHelp);}
+bool RegisterChat(){
+    const D2RL::ChatCommandService* queried{};
+    if(pluginContext->QueryService(&queried)==D2RL::ServiceQueryResult::Success &&
+       D2RL::HasChatCommandServiceField(queried,D2RL::ChatCommandServiceRequiredSize) &&
+       queried->registerCommand &&
+       queried->registerCommand(pluginContext,"daynight",SdkChatCommand,nullptr)==D2RL::ChatCommands::Result::Success) {
+        chatService=queried;
+        sdkChatRegistered=true;
+        pluginContext->LogInfo("Day Night Cycle: registered /daynight via SDK ChatCommandService.");
+        return true;
+    }
+    return chatCommands.Start(pluginContext) && chatCommands.Register("daynight",ChatCommand,nullptr,CommandHelp,ChatHelp);
+}
 }
 
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept;
 D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginInfo* {
     static constexpr D2RL::PluginInfo info{
         .infoSize=D2RL::PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,
-        .id="day-night-cycle",.name="Day Night Cycle",.version="1.3.1+rev.1",.author="PyreFly",
+        .id="day-night-cycle",.name="Day Night Cycle",.version="1.4.0+rev.0",.author="PyreFly",
         .description="Native day/night cycle with saved day, night and auto controls.",
         .flags=D2RL::PluginFlags::Client|D2RL::PluginFlags::NativeHooks};
     return &info;
@@ -144,16 +194,11 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* ctx) noex
     try {
         std::unique_lock guard(commandMutex);
         if(pluginContext)return false;
-        const auto coreModule=GetModuleHandleW(L"D2RCore.dll");const auto core=reinterpret_cast<uintptr_t>(coreModule);
-        if(!FileHash(reinterpret_cast<HMODULE>(ctx->exeBase),Profile::HostHash) || !FileHash(coreModule,Profile::CoreHash)){
-            ctx->LogWarn("Day Night Cycle: unsupported host/Core; lighting behavior retained.");return true;
-        }
-        const auto wrapper=GetProcAddress(coreModule,MAKEINTRESOURCEA(Profile::CoreWrapperExport));
-        if(reinterpret_cast<uintptr_t>(wrapper)!=core+Profile::CoreWrapperRva || !runtime.Admit(ctx->exeBase,core)){
-            ctx->LogWarn("Day Night Cycle: native code or binding guard refused; lighting behavior retained.");return true;
+        if(!runtime.AdmitSdkHook(ctx,reinterpret_cast<void*>(GameCallerHook),&originalGameCaller)){
+            ctx->LogWarn("Day Night Cycle: native byte guards/hook refused; lighting behavior retained.");return true;
         }
         pluginContext=ctx;settings={};pending={};lastStatusValid=false;
-        if(!preview.Start(ctx->exeBase,core))ctx->LogWarn("Day Night Cycle: instant-lighting guards refused; automatic cycle remains available.");
+        if(!preview.StartSdk(ctx))ctx->LogWarn("Day Night Cycle: instant-lighting guards refused; automatic cycle remains available.");
         if(ctx->QueryService(&uiThreads)!=D2RL::ServiceQueryResult::Success || ctx->QueryService(&uiEvents)!=D2RL::ServiceQueryResult::Success ||
            !D2RL::HasThreadServiceField(uiThreads,D2RL::ThreadServiceRequiredSize) || !uiThreads->runOnUiThread ||
            !D2RL::HasSharedEventServiceField(uiEvents,D2RL::SharedEventServiceRequiredSize) || !uiEvents->registerUiMessageListener || !uiEvents->unregisterUiMessageListener || !RegisterChat()){
@@ -167,10 +212,14 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* ctx) noex
         else settings=*configured;
         if(!runtime.SetEnabled(settings.enabled)){guard.unlock();D2RLoaderUnloadPlugin();return false;}
         if(settings.enabled && settings.mode!=Mode::Auto){pending={true,false,true,settings,{}};QueuePending();}
-        ctx->LogInfo("Day Night Cycle 1.3.1+rev.1: ready; /daynight day, night, auto, off and status.");return true;
+        ctx->LogInfo("Day Night Cycle 1.4.0+rev.0: ready; /daynight day, night, auto, off and status.");return true;
     }catch(...){ctx->LogError("Day Night Cycle: startup failed; restoring owned state.");D2RLoaderUnloadPlugin();return false;}
 }
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
+    if(pluginContext && chatService && sdkChatRegistered && chatService->unregisterCommand) {
+        (void)chatService->unregisterCommand(pluginContext,"daynight");
+    }
+    sdkChatRegistered=false;chatService=nullptr;
     chatCommands.Stop();
     D2RL::SharedEvents::ListenerHandle listener{};
     const D2RL::PluginContext* context{};const D2RL::SharedEventService* service{};

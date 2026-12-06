@@ -300,10 +300,10 @@ void ProductionImageContracts() {
     Check(VirtualProtect(companionCode,sizeof(companionCode),oldCode,&ignored)!=0,"restore read-only image code");
     const uintptr_t cookieValue=0x123456789abc;
     std::memcpy(reinterpret_cast<void*>(cookie),&cookieValue,8);
-    auto* core=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x900000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    auto* core=static_cast<unsigned char*>(VirtualAlloc(nullptr,0xB00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     auto* trampoline=static_cast<unsigned char*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(core && trampoline,"production fixture sender allocations");
-    auto* entry=core+0x822dd0;
+    auto* entry=core+0xA142F0;
     std::memcpy(entry,QolClientRequest::CoreEntry,sizeof(QolClientRequest::CoreEntry));ChatFixture::Jump(entry,nodes[0]);
     std::memcpy(trampoline,QolClientRequest::CoreEntry,14);ChatFixture::Jump(trampoline+14,reinterpret_cast<uintptr_t>(entry)+14);
     Check(VirtualProtect(trampoline,4096,PAGE_EXECUTE_READ,&ignored)!=0,"production fixture continuation executable");
@@ -376,10 +376,10 @@ void RealChatImage(const char* path,const char* hookRva) {
         uintptr_t object{};Check(Relative(hook+0x14,delta,object),"resolve Debug companion object");
         continuationSlot=object+8;
     }
-    auto* core=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x900000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    auto* core=static_cast<unsigned char*>(VirtualAlloc(nullptr,0xB00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     auto* trampoline=static_cast<unsigned char*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(core && trampoline,"allocate private Core/trampoline fixtures");
-    auto* sender=core+0x822dd0;
+    auto* sender=core+0xA142F0;
     std::memcpy(sender,QolClientRequest::CoreEntry,sizeof(QolClientRequest::CoreEntry));ChatFixture::Jump(sender,hook);
     std::memcpy(trampoline,QolClientRequest::CoreEntry,14);ChatFixture::Jump(trampoline+14,reinterpret_cast<uintptr_t>(sender)+14);
     DWORD previous{};Check(VirtualProtect(trampoline,4096,PAGE_EXECUTE_READ,&previous)!=0,"private trampoline executable");
@@ -429,15 +429,15 @@ int main(int argc,char** argv) {
     // Exercise the production guards in a standalone process with no Ladder
     // plugins loaded. Only the referenced pages of these fake images are used.
     const auto gameImage=reinterpret_cast<uintptr_t>(VirtualAlloc(nullptr,0x4000000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
-    const auto coreImage=reinterpret_cast<uintptr_t>(VirtualAlloc(nullptr,0x900000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    const auto coreImage=reinterpret_cast<uintptr_t>(VirtualAlloc(nullptr,0xB00000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(gameImage && coreImage,"allocate isolated image fixtures");
     std::memcpy(reinterpret_cast<void*>(gameImage+0x3e2b73c),QolClientRequest::Thunk,sizeof(QolClientRequest::Thunk));
-    *reinterpret_cast<uintptr_t*>(gameImage+0x3e2ae20)=coreImage+0x822dd0;
-    std::memcpy(reinterpret_cast<void*>(coreImage+0x822dd0),QolClientRequest::CoreEntry,sizeof(QolClientRequest::CoreEntry));
-    *reinterpret_cast<uintptr_t*>(gameImage+0x3e2a218)=coreImage+0x831de0;
+    *reinterpret_cast<uintptr_t*>(gameImage+0x3e2ae20)=coreImage+0xA142F0;
+    std::memcpy(reinterpret_cast<void*>(coreImage+0xA142F0),QolClientRequest::CoreEntry,sizeof(QolClientRequest::CoreEntry));
+    *reinterpret_cast<uintptr_t*>(gameImage+0x3e2a218)=coreImage+0xA2A120;
     Check(QolClientRequest::Guard(gameImage,coreImage),"production unhooked request guard needs no Ladder plugin");
     Check(ItemQuantitySlot(gameImage,coreImage),"production unhooked stat slot needs no Ladder plugin");
-    *reinterpret_cast<unsigned char*>(coreImage+0x822dd0)=0xff;
+    *reinterpret_cast<unsigned char*>(coreImage+0xA142F0)=0xff;
     Check(!QolClientRequest::Guard(gameImage,coreImage),"unknown sender replacement still refused");
     *reinterpret_cast<uintptr_t*>(gameImage+0x3e2a218)=hook;
     Check(!ItemQuantitySlot(gameImage,coreImage),"unknown stat replacement still refused");

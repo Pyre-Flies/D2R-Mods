@@ -29,6 +29,12 @@ int main(){
  const std::string_view header[]={"Text","Legend","legendBG","Anchor","ControllerOverlay"};
  check(QolHeaderPolicy::Scope(header,5));
  check(!QolHeaderPolicy::Scope(header+1,4));
+ const std::string_view vanillaHeader[]={"Text","Legend","Anchor","ControllerOverlay"};
+ check(QolHeaderPolicy::Scope(vanillaHeader,4));
+ const std::string_view directHeader[]={"Text","Legend","ControllerOverlay"};
+ check(QolHeaderPolicy::Scope(directHeader,3));
+ const std::string_view wrongLegend[]={"Text","OtherLegend","Anchor","ControllerOverlay"};
+ check(!QolHeaderPolicy::Scope(wrongLegend,4));
  const std::string_view unrelated[]={"Text","Legend","legendBG","Anchor","OtherPlugin"};
  check(!QolHeaderPolicy::Scope(unrelated,5));
  check(QolHeaderPolicy::Slot("\xEE\x80\x91" "Drop")==1);

@@ -47,7 +47,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto* info = getInfo();
     Check(info != nullptr && info->infoSize == D2RL::PluginInfoSize && info->abiVersion == manifestAbi,
         "metadata layout and ABI match manifest");
-    Check(std::strcmp(info->id, "map-assistance") == 0 && std::strcmp(info->version, "1.3.1+rev.1") == 0 &&
+    Check(std::strcmp(info->id, "map-assistance") == 0 && std::strcmp(info->version, "1.4.0+rev.0") == 0 &&
         D2RL::HasValidPluginRole(info->flags), "plugin identity, version, and role are valid");
     FreeLibrary(dll);
 

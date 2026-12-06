@@ -1,6 +1,6 @@
 # Floating Damage
 
-**1.3.1+rev.13 · by PyreFly · Windows x64 / D2RLoader 1.3.1 / plugin ABI 4**
+**1.4.0+rev.0 · by PyreFly · Windows x64 / D2RLoader 1.4.0-beta / plugin ABI 5**
 
 Displays observed HP loss above nearby hostile enemies in local single player,
 including confirmed killing blows. Numbers include damage from any attacker.
@@ -71,15 +71,15 @@ with three values from 0 to 1 remain readable. Defaults are shown below.
 | `critical_hits` | `true` | Emphasize matched Critical/Deadly Strike events. |
 | `critical_style` | `"both"` | "suffix" adds !!; "size" enlarges; "both" does both. |
 | `critical_size_scale` | `1.35` | Critical text multiplier, 1-2; affects size/both styles. |
-| `text_color` | `"#D5DAE2"` | Fallback color, or every number when element_colors is false. |
+| `text_color` | `"#D8E0EA"` | Fallback color, or every number when element_colors is false. |
 | `element_colors` | `true` | Color reliably matched damage by element. |
-| `physical_color` | `"#F1E3CA"` | Physical damage color. |
-| `fire_color` | `"#FF8B68"` | Fire damage color. |
-| `cold_color` | `"#8DD8FF"` | Cold damage color. |
-| `lightning_color` | `"#F6DC78"` | Lightning damage color. |
-| `magic_color` | `"#B6A1F5"` | Magic damage color. |
-| `poison_color` | `"#C6F69B"` | Poison damage color. |
-| `mixed_color` | `"#F58CB6"` | Color for matched damage containing several elements. |
+| `physical_color` | `"#FFFFFF"` | Physical damage color. |
+| `fire_color` | `"#FF5A1F"` | Fire damage color. |
+| `cold_color` | `"#26D0FF"` | Cold damage color. |
+| `lightning_color` | `"#FFE600"` | Lightning damage color. |
+| `magic_color` | `"#C45CFF"` | Magic damage color. |
+| `poison_color` | `"#32FF4A"` | Poison damage color. |
+| `mixed_color` | `"#FF4FD8"` | Color for matched damage containing several elements. |
 | `outline_color` | `"#101215"` | Outline color. |
 | `outline_width` | `2` | Base outline thickness, integer 0-3; 0 disables. |
 | `fade_start` | `0.8` | Fraction of lifetime before fading begins, 0-0.95. |

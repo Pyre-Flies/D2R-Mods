@@ -949,43 +949,6 @@ inline void DrawMarker(const D2RL::PluginContext* ctx, const D2RL::OverlayServic
     return table[Rva::NativeUiAutomapIndex] != 0U || table[31] != 0U || modeWord == 1U;
 }
 
-[[nodiscard]] inline void* BeginNativeAutomapClip(std::uintptr_t exeBase,
-                                                  const D2RL::Overlay::Rect& rect) noexcept {
-    if (!exeBase || !std::isfinite(rect.left) || !std::isfinite(rect.top) ||
-        !std::isfinite(rect.right) || !std::isfinite(rect.bottom) ||
-        rect.right <= rect.left || rect.bottom <= rect.top) {
-        return nullptr;
-    }
-    __try {
-        void* const drawList =
-            reinterpret_cast<void*(__fastcall*)()>(exeBase + Rva::DrawListRva)();
-        if (!drawList) return nullptr;
-        struct Float2 {
-            float x;
-            float y;
-        };
-        const Float2 minPt{rect.left, rect.top};
-        const Float2 maxPt{rect.right, rect.bottom};
-        std::uint64_t packedMin = 0;
-        std::uint64_t packedMax = 0;
-        std::memcpy(&packedMin, &minPt, sizeof(packedMin));
-        std::memcpy(&packedMax, &maxPt, sizeof(packedMax));
-        reinterpret_cast<void(__fastcall*)(void*, std::uint64_t, std::uint64_t, bool)>(
-            exeBase + Rva::PushClipRva)(drawList, packedMin, packedMax, false);
-        return drawList;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return nullptr;
-    }
-}
-
-inline void EndNativeAutomapClip(std::uintptr_t exeBase, void* drawList) noexcept {
-    if (!exeBase || !drawList) return;
-    __try {
-        reinterpret_cast<void(__fastcall*)(void*)>(exeBase + Rva::PopClipRva)(drawList);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-}
-
 inline void RenderMarkerFrame(const D2RL::PluginContext* ctx, const D2RL::OverlayService* overlay,
                               const D2RL::Overlay::Frame* frame, std::uintptr_t exeBase,
                               bool clipCorrectionAdmitted, MinimapState& state) noexcept {
@@ -995,18 +958,33 @@ inline void RenderMarkerFrame(const D2RL::PluginContext* ctx, const D2RL::Overla
     MarkerFrame snapshot{};
     if (!state.CopyFreshFrame(GetTickCount64(), snapshot)) return;
 
-    void* const drawList = BeginNativeAutomapClip(exeBase, snapshot.clip);
-    if (!drawList) return;
+    const bool validClip =
+        std::isfinite(snapshot.clip.left) && std::isfinite(snapshot.clip.top) &&
+        std::isfinite(snapshot.clip.right) && std::isfinite(snapshot.clip.bottom) &&
+        snapshot.clip.right > snapshot.clip.left && snapshot.clip.bottom > snapshot.clip.top;
+    if (!validClip) return;
+
+    bool clipped = false;
+    if (overlay->pushClip != nullptr) {
+        const D2RL::Overlay::ClipRequest clipReq{
+            .structSize = D2RL::Overlay::ClipRequestSize,
+            .flags = 0,
+            .canvas = frame->canvas,
+            .rect = snapshot.clip,
+        };
+        clipped = (overlay->pushClip(ctx, &clipReq) == D2RL::Overlay::Result::Success);
+    }
 
     if (state.MarkFirstDrawLogged()) {
         char msg[240]{};
         std::snprintf(msg, sizeof(msg),
-                      "[PyreLootFilter] Minimap overlay first draw: markers=%zu firstUnitId=%u x=%.1f y=%.1f viewport=%.0fx%.0f clipCorrection=1",
+                      "[PyreLootFilter] Minimap overlay first draw: markers=%zu firstUnitId=%u x=%.1f y=%.1f viewport=%.0fx%.0f clipCorrection=%u",
                       snapshot.count, snapshot.markers[0].unitId,
                       static_cast<double>(snapshot.markers[0].x),
                       static_cast<double>(snapshot.markers[0].y),
                       static_cast<double>(frame->screenWidth),
-                      static_cast<double>(frame->screenHeight));
+                      static_cast<double>(frame->screenHeight),
+                      clipped ? 1U : 0U);
         ctx->LogInfo(msg);
     }
 
@@ -1014,7 +992,9 @@ inline void RenderMarkerFrame(const D2RL::PluginContext* ctx, const D2RL::Overla
         DrawMarker(ctx, overlay, frame->canvas, snapshot.markers[i]);
     }
 
-    EndNativeAutomapClip(exeBase, drawList);
+    if (clipped && overlay->popClip != nullptr) {
+        (void)overlay->popClip(ctx, frame->canvas);
+    }
 }
 
 } // namespace OverlayRender

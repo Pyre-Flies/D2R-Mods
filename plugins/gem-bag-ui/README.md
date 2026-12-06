@@ -40,7 +40,7 @@ ordinary game save data; the plugin does not introduce a separate save format.
 
 ## Compatibility and support
 
-Requires the reviewed D2R/D2RLoader 1.3.1 build family and compatible Gem Bag
+Requires the reviewed D2R/D2RLoader 1.4.0 / plugin ABI 5 build family and compatible Gem Bag
 recipes. It discovers supported recipes from the active mod; it does not add
 bags or recipes to vanilla Diablo II. Unknown native builds, unsupported bag
 definitions, a moved bag, an occupied cursor or a full destination refuse the

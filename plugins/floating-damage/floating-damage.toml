@@ -14,17 +14,17 @@ critical_style = "both"
 # Extra font multiplier for "size"/"both" (1 to 2), after resolution scaling.
 critical_size_scale = 1.35
 # Quoted hex RGB (#RRGGBB). Silver fallback and solid charcoal outline.
-text_color = "#D5DAE2"
+text_color = "#D8E0EA"
 # Verified damage components; unmatched/unsupported decreases use text_color.
 element_colors = true
-physical_color = "#F1E3CA"
-fire_color = "#FF8B68"
-cold_color = "#8DD8FF"
-lightning_color = "#F6DC78"
-magic_color = "#B6A1F5"
-poison_color = "#C6F69B"
+physical_color = "#FFFFFF"
+fire_color = "#FF5A1F"
+cold_color = "#26D0FF"
+lightning_color = "#FFE600"
+magic_color = "#C45CFF"
+poison_color = "#32FF4A"
 # Several verified components in one HP decrease or merged number.
-mixed_color = "#F58CB6"
+mixed_color = "#FF4FD8"
 outline_color = "#101215"
 # Base solid stroke radius (0 disables it; maximum 3), resolution-scaled.
 outline_width = 2

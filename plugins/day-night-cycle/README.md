@@ -3,9 +3,9 @@
 Restores the game's native time-of-day lighting updates during normal gameplay,
 without enabling debug mode. It uses the game's existing clock and timing.
 
-Version **1.3.1+rev.1**, for the reviewed D2R **3.3.93787** and
-D2RLoader **1.3.1-beta** build. Unsupported or altered builds retain native
-behavior and log a warning. Other builds need separate qualification.
+Version **1.4.0+rev.0**, for D2R **3.4.95032** and D2RLoader **1.4.0-beta** (plugin ABI **5**).
+Unsupported or altered builds retain native behavior and log a warning. Other builds
+need separate qualification.
 
 ## Install
 

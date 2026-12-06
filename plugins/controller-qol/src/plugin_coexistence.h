@@ -21,7 +21,9 @@ inline bool Send(uintptr_t core,const unsigned char* original,size_t size,const 
     if(refusal)*refusal="sender-contract";
     __try {
         if(!core || !original || size<14)return false;
-        const auto entry=core+0x822dd0;
+        const auto coreMod=reinterpret_cast<HMODULE>(core);
+        const auto resolved=reinterpret_cast<uintptr_t>(GetProcAddress(coreMod,"SendClientGameplayPacket"));
+        const auto entry=resolved ? resolved : (core+0xA142F0);
         if(Match(entry,original,size)){if(refusal)*refusal=nullptr;return true;}
         const auto module=GetModuleHandleW(L"d2rl-global-chat.dll");
         const auto chat=reinterpret_cast<uintptr_t>(module);
@@ -48,8 +50,13 @@ inline bool Send(uintptr_t core,const unsigned char* original,size_t size,const 
 inline bool ItemQuantitySlot(uintptr_t game,uintptr_t core) noexcept {
     __try {
         if(!game || !core)return false;
-        const auto actual=*reinterpret_cast<const uintptr_t*>(game+0x3e2a218);
-        const auto original=core+0x831de0;
+        uintptr_t actual{};
+        if(!QolCore::FollowMahoSlot(game+0x2F5020,actual)) {
+            actual=*reinterpret_cast<const uintptr_t*>(game+0x3e2a218);
+        }
+        const auto coreMod=reinterpret_cast<HMODULE>(core);
+        const auto resolved=reinterpret_cast<uintptr_t>(GetProcAddress(coreMod,"ReadWideUnitStat"));
+        const auto original=resolved ? resolved : (core+0xA2A120);
         if(actual==original)return true;
         const auto module=GetModuleHandleW(L"d2rl-maps.dll");
         const auto maps=reinterpret_cast<uintptr_t>(module);

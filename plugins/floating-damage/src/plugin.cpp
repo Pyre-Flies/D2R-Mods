@@ -32,10 +32,118 @@ std::atomic<std::uint32_t> playerId{};
 std::atomic<unsigned> reports{}, failures{};
 std::uint64_t lastQueue{};
 D2RLChat::NativeCommands chatCommands;
+const D2RL::ChatCommandService* chatService{};
+bool sdkChatRegistered{};
+thread_local const D2RL::PluginContext* activeChatReplyCtx{};
+struct ChatReplyScope {
+    const D2RL::PluginContext* previous{};
+    explicit ChatReplyScope(const D2RL::PluginContext* callCtx) noexcept : previous(activeChatReplyCtx) {
+        activeChatReplyCtx = callCtx;
+    }
+    ~ChatReplyScope() { activeChatReplyCtx = previous; }
+};
+void EmitCommandMessage(const char* text, D2RL::ConsoleMessageKind kind = D2RL::ConsoleMessageKind::Output) noexcept {
+    if (!text || !*text) return;
+    if (ctx) ctx->WriteConsoleMessage(text, kind);
+    if (activeChatReplyCtx && chatService && chatService->reply) {
+        (void)chatService->reply(activeChatReplyCtx, text);
+    }
+}
+const D2RL::CombatService* combatService{};
+D2RL::Combat::ListenerHandle damageHandle{},crushingBlowHandle{};
+std::atomic<bool> combatServiceReady{};
+std::atomic<bool> damageServiceObserved{};
+std::atomic<bool> combatHookObserved{};
 std::atomic<bool> combatReady{};
 std::atomic<bool> poisonReady{};
 std::atomic<bool> criticalReady{};
 void* combatOriginal{};
+struct PendingCombatHit {
+    Damage::Monster target{};
+    std::uintptr_t game{};
+    std::uint64_t epoch{};
+    std::uint64_t started{};
+    std::uint64_t lastTick{};
+    std::int64_t totalDamage{};
+    unsigned elements{};
+    bool active{};
+};
+PendingCombatHit pendingHit{};
+unsigned MapDamageType(D2RL::Combat::DamageType type) noexcept {
+    switch(type) {
+    case D2RL::Combat::DamageType::Physical: return Damage::Physical;
+    case D2RL::Combat::DamageType::Fire: return Damage::Fire;
+    case D2RL::Combat::DamageType::Cold: return Damage::Cold;
+    case D2RL::Combat::DamageType::Lightning: return Damage::Lightning;
+    case D2RL::Combat::DamageType::Magic: return Damage::Magic;
+    case D2RL::Combat::DamageType::Poison: return Damage::Poison;
+    default: return Damage::Unsupported;
+    }
+}
+void FlushPendingHitLocked(std::uint64_t now,bool allowTerminal=false) noexcept {
+    if(!pendingHit.active) return;
+    const auto p=pendingHit;
+    pendingHit={};
+    if(!enabled.load() || !active.load() || generation.load()!=p.epoch) return;
+    Damage::Native::Stats hp{};
+    const bool hpValid=Damage::Combat::After({p.target,true},hp);
+    if(hpValid) {
+        std::uint32_t frame{};
+        const bool frameValid=poisonReady.load() && Damage::Native::ReadGameFrame(p.game,frame);
+        const auto poison=Damage::Native::ReadPoison(p.target.identity,hp,frame,frameValid);
+        const bool lethal=p.totalDamage>0 && p.totalDamage>=p.target.hp-255;
+        (void)model.RecordHit(p.target,hp.hp,true,p.elements,p.game,p.epoch,p.started,now,lethal,poison,false);
+    } else {
+        const bool lethal=allowTerminal || (p.totalDamage>0 && p.totalDamage>=p.target.hp-255);
+        (void)model.RecordHit(p.target,0,false,p.elements,p.game,p.epoch,p.started,now,lethal,{},false);
+    }
+}
+void __cdecl OnCombatDamage(const D2RL::PluginContext*,D2RL::Combat::DamageEvent* event,void*) noexcept {
+    if(!event || event->structSize<D2RL::Combat::DamageEventSize || !ctx || !combatServiceReady.load() ||
+       !active.load() || !enabled.load() || !settings.elementColors ||
+       event->target.type!=D2RL::Lifecycle::UnitType::Monster || !event->targetUnit || !event->game || event->damage<=0) return;
+    const unsigned elem=MapDamageType(event->type);
+    if(elem==Damage::Unsupported) return;
+    const auto before=Damage::Combat::Before(ctx->exeBase,event->game,event->targetUnit,poisonReady.load());
+    if(!before.valid) return;
+    if(!damageServiceObserved.exchange(true)) ctx->LogInfo("Floating Damage: SDK CombatService damage observation executed.");
+    try {
+        std::lock_guard lock(stateMutex);
+        if(!enabled.load() || !active.load()) return;
+        const auto epoch=generation.load();
+        const auto now=GetTickCount64();
+        const auto owner=reinterpret_cast<std::uintptr_t>(event->game);
+        if(pendingHit.active) {
+            if(pendingHit.epoch==epoch && pendingHit.game==owner &&
+               pendingHit.target.identity==before.target.identity && pendingHit.target.id==before.target.id &&
+               pendingHit.target.classId==before.target.classId && pendingHit.target.hp==before.target.hp &&
+               now>=pendingHit.lastTick && now-pendingHit.lastTick<=25) {
+                pendingHit.elements|=elem;
+                pendingHit.totalDamage+=event->damage;
+                pendingHit.lastTick=now;
+                return;
+            }
+            FlushPendingHitLocked(now);
+        }
+        pendingHit={before.target,owner,epoch,now,now,event->damage,elem,true};
+    } catch(...) {}
+}
+void __cdecl OnCrushingBlow(const D2RL::PluginContext*,D2RL::Combat::CrushingBlowEvent* event,void*) noexcept {
+    if(!event || event->structSize<D2RL::Combat::CrushingBlowEventSize || !ctx || !combatServiceReady.load() ||
+       !active.load() || !enabled.load() || !settings.elementColors ||
+       event->target.type!=D2RL::Lifecycle::UnitType::Monster || !event->targetUnit || !event->game || event->damage<=0) return;
+    const auto before=Damage::Combat::Before(ctx->exeBase,event->game,event->targetUnit,poisonReady.load());
+    if(!before.valid) return;
+    try {
+        std::lock_guard lock(stateMutex);
+        if(!enabled.load() || !active.load()) return;
+        const auto epoch=generation.load();
+        const auto now=GetTickCount64();
+        const auto owner=reinterpret_cast<std::uintptr_t>(event->game);
+        FlushPendingHitLocked(now);
+        pendingHit={before.target,owner,epoch,now,now,event->damage,Damage::Physical,true};
+    } catch(...) {}
+}
 std::atomic<bool> capture{};
 std::atomic<unsigned> captureRecords{};
 bool TraceReady() noexcept {return capture.load() && captureRecords.load()<128;}
@@ -88,9 +196,20 @@ std::uintptr_t __fastcall CombatHook(void* game,void* attacker,void* defender,st
         Damage::CombatPacket packet{};
         if(Damage::Native::Bytes(reinterpret_cast<std::uintptr_t>(damage),packet.bytes.data(),packet.bytes.size())) TracePacket(packet,"before",before.target.id);
     }
+    if(before.valid) {
+        try {
+            std::lock_guard lock(stateMutex);
+            if(pendingHit.active && (pendingHit.epoch!=epoch || pendingHit.game!=reinterpret_cast<std::uintptr_t>(game) ||
+               pendingHit.target.identity!=before.target.identity || pendingHit.target.id!=before.target.id ||
+               pendingHit.target.classId!=before.target.classId || pendingHit.target.hp!=before.target.hp)) {
+                FlushPendingHitLocked(started);
+            }
+        } catch(...) {}
+    }
     // Preserve the proven native call: all arguments, exactly once, same RAX.
     const auto result=reinterpret_cast<Damage::Combat::Apply>(combatOriginal)(game,attacker,defender,missile,damage);
     if(before.valid && combatReady.load() && active.load() && generation.load()==epoch) {
+        if(!combatHookObserved.exchange(true)) ctx->LogInfo("Floating Damage: native CombatHook observation executed.");
         Damage::CombatPacket packet{}; Damage::Native::Stats hp{};
         const bool packetValid=Damage::Native::Bytes(reinterpret_cast<std::uintptr_t>(damage),packet.bytes.data(),packet.bytes.size());
         const auto mask=packetValid?
@@ -100,10 +219,17 @@ std::uintptr_t __fastcall CombatHook(void* game,void* attacker,void* defender,st
         std::uint32_t frame{};const bool frameValid=poisonReady.load() && Damage::Native::ReadGameFrame(reinterpret_cast<std::uintptr_t>(game),frame);
         const auto poison=hpValid?Damage::Native::ReadPoison(before.target.identity,hp,frame,frameValid):Damage::PoisonStamp{};
         auto observed=Damage::Model::HitResult::Ignored;
+        unsigned resolvedMask=mask;
         try {
             std::lock_guard lock(stateMutex);
+            if(pendingHit.active && pendingHit.epoch==epoch && pendingHit.game==reinterpret_cast<std::uintptr_t>(game) &&
+               pendingHit.target.identity==before.target.identity && pendingHit.target.id==before.target.id &&
+               pendingHit.target.classId==before.target.classId && pendingHit.target.hp==before.target.hp) {
+                if(pendingHit.elements!=0 && pendingHit.elements!=Damage::Unsupported) resolvedMask=pendingHit.elements;
+                pendingHit={};
+            }
             if(enabled.load() && active.load() && generation.load()==epoch)
-                observed=model.RecordHit(before.target,hp.hp,hpValid,mask,reinterpret_cast<std::uintptr_t>(game),epoch,started,GetTickCount64(),
+                observed=model.RecordHit(before.target,hp.hp,hpValid,resolvedMask,reinterpret_cast<std::uintptr_t>(game),epoch,started,GetTickCount64(),
                     packetValid && packet.Value(0x134)>0 && static_cast<std::int64_t>(packet.Value(0x134))>=before.target.hp-255,poison,critical);
         } catch(...) {} // Observation failures cannot alter combat.
         if(tracing) {
@@ -139,22 +265,6 @@ bool Projection(float width,float height,Damage::Point anchor,Damage::Projection
         Damage::Point test{}; return projection.Project(anchor,test);
     } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
 }
-void* BeginClip(float width,float height) noexcept {
-    __try {
-        const auto base=ctx->exeBase;
-        void* list=reinterpret_cast<void*(__fastcall*)()>(base+Damage::Native::DrawListRva)();
-        if(!list) return nullptr;
-        const Damage::Point extent{width,height}; std::uint64_t packed{}; std::memcpy(&packed,&extent,sizeof(packed));
-        reinterpret_cast<void(__fastcall*)(void*,std::uint64_t,std::uint64_t,bool)>(base+Damage::Native::PushClipRva)(list,0,packed,false);
-        return list;
-    } __except(EXCEPTION_EXECUTE_HANDLER) {return nullptr;}
-}
-void EndClip(void* list) noexcept {
-    if(!list) return;
-    __try {reinterpret_cast<void(__fastcall*)(void*)>(ctx->exeBase+Damage::Native::PopClipRva)(list);}
-    __except(EXCEPTION_EXECUTE_HANDLER) {}
-}
-struct Clip {void* list;~Clip(){EndClip(list);}};
 
 void Collect(std::uint64_t epoch) noexcept {
     try {
@@ -164,6 +274,7 @@ void Collect(std::uint64_t epoch) noexcept {
             const auto now=GetTickCount64();
             std::lock_guard lock(stateMutex);
             if(enabled.load() && active.load() && generation.load()==epoch) {
+                FlushPendingHitLocked(now);
                 if(valid) {
                     model.Sample(std::span(snapshot.monsters.data(),snapshot.count),snapshot.game,epoch,now,settings);
                     if(TraceReady()) for(const auto& n:model.numbers) if(n.raw && n.last==now) {
@@ -205,8 +316,10 @@ void __cdecl Death(const D2RL::PluginContext*,const D2RL::Lifecycle::MonsterDeat
         std::int64_t remaining{};
         {
             std::lock_guard lock(stateMutex);
-            if(enabled.load() && active.load() && generation.load()==epoch)
+            if(enabled.load() && active.load() && generation.load()==epoch) {
+                FlushPendingHitLocked(GetTickCount64(),true);
                 remaining=model.Death(event->monster.id,event->monster.classId,owner,epoch,GetTickCount64(),settings,frame,frameValid);
+            }
         }
         if(settings.debug && remaining>0 && reports.fetch_add(1)<12) {
             char message[160]{};
@@ -269,7 +382,7 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
     const auto request=Damage::ParseRequest({command->args?command->args:"",command->argsLength});
     const auto action=request.action;
     if(action==Damage::Control::Invalid) {
-        ctx->WriteConsoleMessage("Usage: /damagenumbers [on|off|status] or motion/capture [on|off|status]; no argument toggles.",D2RL::ConsoleMessageKind::Warning);
+        EmitCommandMessage("Usage: /damagenumbers [on|off|status] or motion/capture [on|off|status]; no argument toggles.",D2RL::ConsoleMessageKind::Warning);
         return D2RL::ConsoleCommandResult::InvalidArguments;
     }
     try {
@@ -278,7 +391,7 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
             std::lock_guard lock(stateMutex);
             available=ready.load();
             if(available && request.capture) {
-                available=combatReady.load();
+                available=combatReady.load() || combatServiceReady.load();
                 if(available) {
                     auto value=capture.load();changed=Damage::UpdateFlag(action,value);
                     if(changed && value) captureRecords.store(0);
@@ -288,7 +401,7 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
                 auto value=fallingMotion.load();
                 changed=Damage::UpdateFlag(action,value);
                 if(action!=Damage::Control::Status && !ChatConfig::Save(ctx,"floating-damage",{{"falling_motion",value}},16384)) {
-                    ctx->WriteConsoleMessage("Floating Damage: config save failed; motion setting unchanged.",D2RL::ConsoleMessageKind::Warning);
+                    EmitCommandMessage("Floating Damage: config save failed; motion setting unchanged.",D2RL::ConsoleMessageKind::Warning);
                     return D2RL::ConsoleCommandResult::Failed;
                 }
                 settings.fallingMotion=value;fallingMotion.store(value);
@@ -297,20 +410,21 @@ D2RL::ConsoleCommandResult __cdecl Command(D2R::Game::Client*,const D2RL::Consol
                 auto value=enabled.load();
                 Damage::UpdateFlag(action,value);
                 if(action!=Damage::Control::Status && !ChatConfig::Save(ctx,"floating-damage",{{"enabled",value}},16384)) {
-                    ctx->WriteConsoleMessage("Floating Damage: config save failed; enabled setting unchanged.",D2RL::ConsoleMessageKind::Warning);
+                    EmitCommandMessage("Floating Damage: config save failed; enabled setting unchanged.",D2RL::ConsoleMessageKind::Warning);
                     return D2RL::ConsoleCommandResult::Failed;
                 }
                 auto previous=enabled.load();changed=Damage::ApplyControl(action,previous,model);
                 settings.enabled=value;
                 if(changed) {
                     generation.fetch_add(1); queued.store(0);
+                    pendingHit={};
                     playerValid=false; enemyCount=0; reports.store(0); failures.store(0);
                     enabled.store(value);
                 }
                 message=value?"Floating Damage: enabled.":"Floating Damage: disabled.";
             } else message="Floating Damage: unavailable for this executable/Core; compatibility checks must pass.";
         }
-        ctx->WriteConsoleMessage(message,available?D2RL::ConsoleMessageKind::Output:D2RL::ConsoleMessageKind::Warning);
+        EmitCommandMessage(message,available?D2RL::ConsoleMessageKind::Output:D2RL::ConsoleMessageKind::Warning);
         if(changed) ctx->LogInfo(message);
         return available?D2RL::ConsoleCommandResult::Handled:D2RL::ConsoleCommandResult::Failed;
     } catch(...) {return D2RL::ConsoleCommandResult::Failed;}
@@ -322,6 +436,10 @@ void ChatCommand(const char* args,void*) noexcept {
     const D2RL::ConsoleCommandContext command{.contextSize=D2RL::ConsoleCommandContextSize,
         .argsLength=static_cast<std::uint32_t>(length),.args=args,.plugin=ctx};
     Command(nullptr,&command,nullptr);
+}
+void __cdecl SdkChatCommand(const D2RL::PluginContext* callCtx,const char* args,void*) noexcept {
+    const ChatReplyScope replyScope(callCtx ? callCtx : ctx);
+    ChatCommand(args,nullptr);
 }
 void __cdecl Frame(const D2RL::PluginContext*,const D2RL::Overlay::Frame* frame,void*) noexcept {
     if(!enabled.load() || !active.load() || !frame || frame->structSize<sizeof(*frame)) return;
@@ -344,8 +462,6 @@ void __cdecl Frame(const D2RL::PluginContext*,const D2RL::Overlay::Frame* frame,
         Damage::Projection projection{};
         const float scale=Damage::ResolutionScale(frame->screenWidth,frame->screenHeight,settings);
         const bool projected=anchorValid && Projection(frame->screenWidth,frame->screenHeight,anchor,projection);
-        const Clip clip{BeginClip(frame->screenWidth,frame->screenHeight)};
-        if(!clip.list) return;
         if(settings.debug) {
             char message[160]{};
             std::snprintf(message,sizeof(message),"Floating Damage | %zu enemies | projection %s",count,projected?"ready":"unavailable");
@@ -371,27 +487,47 @@ void __cdecl Life(const D2RL::PluginContext*,const D2RL::Lifecycle::GameplayEven
     active.store(false); generation.fetch_add(1); queued.store(0);
     if(event->kind==D2RL::Lifecycle::GameplayEventKind::GameLeft) capture.store(false);
     playerId.store(event->playerId);
-    {std::lock_guard lock(stateMutex);model.Clear();playerValid=false;enemyCount=0;}
+    {std::lock_guard lock(stateMutex);pendingHit={};model.Clear();playerValid=false;enemyCount=0;}
     reports.store(0); failures.store(0);
     active.store(event->kind!=D2RL::Lifecycle::GameplayEventKind::GameLeft);
 }
 bool Admit() noexcept {
     using namespace Damage::Native;
-    if(!Hash(reinterpret_cast<HMODULE>(ctx->exeBase),ExeHash) || !Hash(GetModuleHandleW(L"D2RCore.dll"),CoreHash)) return false;
-    return ctx->CheckExpectedBytes(GameWriterRva,GameWriterBytes,sizeof(GameWriterBytes)) &&
-        ctx->CheckExpectedBytes(RendererRva,RendererBytes,sizeof(RendererBytes)) &&
-        ctx->CheckExpectedBytes(PickWitnessRva,PickWitnessBytes,sizeof(PickWitnessBytes)) &&
-        ctx->CheckExpectedBytes(DrawListRva,DrawListBytes,sizeof(DrawListBytes)) &&
-        ctx->CheckExpectedBytes(PushClipRva,PushClipBytes,sizeof(PushClipBytes)) &&
-        ctx->CheckExpectedBytes(PopClipRva,PopClipBytes,sizeof(PopClipBytes));
+    const bool gameWriterOk=ctx->CheckExpectedBytes(GameWriterRva,GameWriterBytes,sizeof(GameWriterBytes));
+    const bool rendererOk=ctx->CheckExpectedBytes(RendererRva,RendererBytes,sizeof(RendererBytes));
+    const bool pickOk=ctx->CheckExpectedBytes(PickWitnessRva,PickWitnessBytes,sizeof(PickWitnessBytes));
+    if(!gameWriterOk || !rendererOk || !pickOk) {
+        if(ctx->exeBase) {
+            D2RL::LogWarnF(ctx,"Floating Damage: guard mismatch (GameWriter@0x%llX=%s, Renderer@0x%llX=%s, Pick@0x%llX=%s).",
+                static_cast<unsigned long long>(GameWriterRva),gameWriterOk?"ok":"mismatch",
+                static_cast<unsigned long long>(RendererRva),rendererOk?"ok":"mismatch",
+                static_cast<unsigned long long>(PickWitnessRva),pickOk?"ok":"mismatch");
+        }
+        return false;
+    }
+    return true;
 }
 void Stop() noexcept {
     capture.store(false);
+    combatServiceReady.store(false);
+    damageServiceObserved.store(false);
+    combatHookObserved.store(false);
     combatReady.store(false);
     poisonReady.store(false);
     criticalReady.store(false);
+    if(ctx && combatService && combatService->unregisterListener) {
+        if(damageHandle) (void)combatService->unregisterListener(ctx,damageHandle);
+        if(crushingBlowHandle) (void)combatService->unregisterListener(ctx,crushingBlowHandle);
+    }
+    damageHandle=D2RL::Combat::InvalidHandle;
+    crushingBlowHandle=D2RL::Combat::InvalidHandle;
+    combatService=nullptr;
+    if(ctx && chatService && sdkChatRegistered && chatService->unregisterCommand) {
+        (void)chatService->unregisterCommand(ctx,"damagenumbers");
+    }
+    sdkChatRegistered=false;chatService=nullptr;
     chatCommands.Stop(); // Drain retained chat callbacks before taking stateMutex.
-    {std::lock_guard lock(stateMutex);ready.store(false);enabled.store(false);active.store(false);generation.fetch_add(1);model.Clear();playerValid=false;enemyCount=0;}
+    {std::lock_guard lock(stateMutex);ready.store(false);enabled.store(false);active.store(false);generation.fetch_add(1);pendingHit={};model.Clear();playerValid=false;enemyCount=0;}
     if(ctx && overlay && frameHandle) overlay->unregisterFrameCallback(ctx,frameHandle);
     if(ctx && lifecycle) for(auto handle:lifeHandles) if(handle) lifecycle->unregisterGameplayEventListener(ctx,handle);
     if(ctx && lifecycle && deathHandle) lifecycle->unregisterMonsterDeathListener(ctx,deathHandle);
@@ -400,7 +536,7 @@ void Stop() noexcept {
 }
 D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginInfo* {
     static constexpr D2RL::PluginInfo info{.infoSize=D2RL::PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,
-        .id="floating-damage",.name="Floating Damage",.version="1.3.1+rev.13",.author="PyreFly",
+        .id="floating-damage",.name="Floating Damage",.version="1.4.0+rev.0",.author="PyreFly",
         .description="Floating numbers for observed enemy HP loss.",.flags=D2RL::PluginFlags::Client|D2RL::PluginFlags::NativeHooks};
     return &info;
 }
@@ -430,24 +566,57 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
         const D2RL::Overlay::CallbackRegistration callback{sizeof(callback),0,D2RL::Overlay::Phase::AfterGameUi,0,Frame,nullptr};
         if(overlay->registerFrameCallback(ctx,&callback,&frameHandle)!=D2RL::Overlay::Result::Success) {Stop();return false;}
         enabled.store(settings.enabled); fallingMotion.store(settings.fallingMotion); ready.store(true);
+        const D2RL::CombatService* queriedCombat{};
+        if(settings.elementColors &&
+            ctx->QueryService(&queriedCombat)==D2RL::ServiceQueryResult::Success &&
+            D2RL::HasCombatServiceField(queriedCombat,D2RL::CombatServiceRequiredSize) &&
+            queriedCombat->registerDamageListener && queriedCombat->unregisterListener) {
+            const D2RL::Combat::DamageListener dl{D2RL::Combat::DamageListenerSize,0,0,0,OnCombatDamage,nullptr};
+            if(queriedCombat->registerDamageListener(ctx,&dl,&damageHandle)==D2RL::Combat::Result::Success) {
+                combatService=queriedCombat;
+                combatServiceReady.store(true);
+                if(queriedCombat->registerCrushingBlowListener) {
+                    const D2RL::Combat::CrushingBlowListener cbl{D2RL::Combat::CrushingBlowListenerSize,0,0,0,OnCrushingBlow,nullptr};
+                    (void)queriedCombat->registerCrushingBlowListener(ctx,&cbl,&crushingBlowHandle);
+                }
+                ctx->LogInfo("Floating Damage: SDK CombatService element observation enabled.");
+            }
+        }
         const bool observeCombat=settings.elementColors || settings.criticalHits;
         if(observeCombat && ctx->CheckExpectedBytes(Damage::Combat::ApplyRva,Damage::Combat::ApplyBytes,sizeof(Damage::Combat::ApplyBytes)) &&
             ctx->CheckExpectedBytes(Damage::Combat::HpSiteRva,Damage::Combat::HpBytes,sizeof(Damage::Combat::HpBytes)) &&
             ctx->InstallInlineHook(Damage::Combat::ApplyRva,Damage::Combat::ApplyBytes,sizeof(Damage::Combat::ApplyBytes),reinterpret_cast<void*>(CombatHook),&combatOriginal) && combatOriginal) {
             combatReady.store(true); ctx->LogInfo("Floating Damage: guarded hit observation enabled; unmatched HP decreases use normal styling.");
-        } else if(observeCombat) ctx->LogWarn("Floating Damage: combat guards/hook refused; ordinary HP numbers remain available.");
-        poisonReady.store(combatReady.load() && Damage::Native::PoisonLayoutMatches(ctx->exeBase));
+        } else if(observeCombat && !combatServiceReady.load()) ctx->LogWarn("Floating Damage: combat guards/hook refused; ordinary HP numbers remain available.");
+        const bool poisonExpOk=ctx->CheckExpectedBytes(Damage::Native::PoisonExpirationRva,Damage::Native::PoisonExpirationBytes,sizeof(Damage::Native::PoisonExpirationBytes));
+        const bool poisonFrameOk=ctx->CheckExpectedBytes(Damage::Native::PoisonGameTickFrameRva,Damage::Native::PoisonGameTickFrameBytes,sizeof(Damage::Native::PoisonGameTickFrameBytes)) ||
+            ctx->CheckExpectedBytes(Damage::Native::PoisonFrameRva,Damage::Native::PoisonFrameBytes,sizeof(Damage::Native::PoisonFrameBytes));
+        poisonReady.store((combatReady.load() || combatServiceReady.load()) && poisonExpOk && poisonFrameOk);
         if(poisonReady.load()) ctx->LogInfo("Floating Damage: poison frame/expiration guards matched; exact periodic HP matching enabled.");
-        else if(combatReady.load()) ctx->LogWarn("Floating Damage: poison layout guards refused; direct hit colors remain available.");
+        else if(combatReady.load() || combatServiceReady.load()) {
+            D2RL::LogWarnF(ctx,"Floating Damage: poison layout guards refused (expiration@0x%llX=%s, frame@0x%llX=%s); direct hit colors remain available.",
+                static_cast<unsigned long long>(Damage::Native::PoisonExpirationRva),poisonExpOk?"ok":"mismatch",
+                static_cast<unsigned long long>(Damage::Native::PoisonFrameRva),poisonFrameOk?"ok":"mismatch");
+        }
         criticalReady.store(combatReady.load() && Damage::Native::CriticalLayoutMatches(ctx->exeBase));
         if(criticalReady.load()) ctx->LogInfo(settings.criticalHits?
             "Floating Damage: native critical/deadly writer guards matched; configured critical styling enabled.":
             "Floating Damage: native critical/deadly writer guards matched; critical emphasis disabled in configuration.");
         else if(combatReady.load()) ctx->LogWarn("Floating Damage: critical writer guards refused; raw result flags remain diagnostic only.");
-        if(!chatCommands.Start(ctx) || !chatCommands.Register("damagenumbers",ChatCommand,nullptr,"Toggle floating damage: on/off/status; motion on/off/status."))
+        const D2RL::ChatCommandService* queried{};
+        const bool chatRegistered=(ctx->QueryService(&queried)==D2RL::ServiceQueryResult::Success &&
+            D2RL::HasChatCommandServiceField(queried,D2RL::ChatCommandServiceRequiredSize) &&
+            queried->registerCommand &&
+            queried->registerCommand(ctx,"damagenumbers",SdkChatCommand,nullptr)==D2RL::ChatCommands::Result::Success);
+        if(chatRegistered) {
+            chatService=queried;
+            sdkChatRegistered=true;
+            ctx->LogInfo("Floating Damage: registered /damagenumbers via SDK ChatCommandService.");
+        } else if(!chatCommands.Start(ctx) || !chatCommands.Register("damagenumbers",ChatCommand,nullptr,"Toggle floating damage: on/off/status; motion on/off/status.")) {
             ctx->LogWarn("Floating Damage: native chat registration unavailable; debug-console command remains available.");
-        ctx->LogInfo(settings.enabled?"Floating Damage 1.3.1+rev.13: admitted; waiting for local gameplay lifecycle.":
-            "Floating Damage 1.3.1+rev.13: admitted; disabled in configuration; /damagenumbers on enables it.");return true;
+        }
+        ctx->LogInfo(settings.enabled?"Floating Damage 1.4.0+rev.0: admitted; waiting for local gameplay lifecycle.":
+            "Floating Damage 1.4.0+rev.0: admitted; disabled in configuration; /damagenumbers on enables it.");return true;
     } catch(...) {Stop();return false;}
 }
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {Stop();}

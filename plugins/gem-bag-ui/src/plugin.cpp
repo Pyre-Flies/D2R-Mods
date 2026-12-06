@@ -564,7 +564,7 @@ void Unload() {
     for(auto h:ownedPanels)if(panels&&h)panels->unregisterPanel(ctx,h);
     for(auto h:resource)if(resources&&h)resources->unregisterResource(ctx,h);
 }
-constexpr PluginInfo InfoBlock{.infoSize=PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,.id="gem-bag-ui",.name="Gem Bag UI",.version="1.3.1+rev.5",
+constexpr PluginInfo InfoBlock{.infoSize=PluginInfoSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,.id="gem-bag-ui",.name="Gem Bag UI",.version="1.4.0+rev.0",
     .author="PyreFly",.description="Choose any gem from a Gem Bag with server-authoritative withdrawal.",.flags=PluginFlags::Shared|PluginFlags::NativeHooks};
 }
 extern "C" __declspec(dllexport) const D2RL::PluginInfo* D2RLoaderGetPluginInfo() noexcept {return &InfoBlock;}

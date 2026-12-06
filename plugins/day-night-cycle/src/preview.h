@@ -1,5 +1,6 @@
 #pragma once
 #include "compatibility.h"
+#include <D2RLPlugin/context.h>
 #include <cmath>
 
 namespace DayNight {
@@ -19,10 +20,19 @@ public:
     struct Checkpoint {Observation observed;uintptr_t owner{};uint64_t original{},expected{};};
 private:
     uintptr_t host_{},core_{},owner_{};uint64_t original_{},expected_{};
+    const D2RL::PluginContext* sdkCtx_{};
     Observation published_{};bool publishedValid_{};
     static constexpr uintptr_t PairOffset=Profile::RendererEnvironmentOffset+Profile::EnvironmentPeriodOffset;
     bool Guards() const noexcept {
         using namespace Profile;
+        if(sdkCtx_) {
+            return host_ &&
+                sdkCtx_->CheckExpectedBytes(RendererGetterRva,RendererGetter.data(),static_cast<uint32_t>(RendererGetter.size())) &&
+                sdkCtx_->CheckExpectedBytes(RendererOverrideControlRva,RendererOverrideControl.data(),static_cast<uint32_t>(RendererOverrideControl.size())) &&
+                sdkCtx_->CheckExpectedBytes(ScriptSetterCallRva,ScriptSetterCall.data(),static_cast<uint32_t>(ScriptSetterCall.size())) &&
+                Bytes(host_+NormalCycleTableRva,NormalCycleTable) &&
+                sdkCtx_->CheckExpectedBytes(NativeSetterRva,NativeSetter.data(),static_cast<uint32_t>(NativeSetter.size()));
+        }
         return host_ && core_ && Bytes(host_+RendererGetterRva,RendererGetter) &&
             Bytes(host_+RendererOverrideControlRva,RendererOverrideControl) &&
             Bytes(host_+ScriptSetterCallRva,ScriptSetterCall) && Bytes(host_+NormalCycleTableRva,NormalCycleTable) &&
@@ -44,7 +54,8 @@ private:
     }
     void Published(const Observation& value) noexcept {published_=value;publishedValid_=true;}
 public:
-    bool Start(uintptr_t host,uintptr_t core) noexcept {host_=host;core_=core;return Guards();}
+    bool Start(uintptr_t host,uintptr_t core) noexcept {sdkCtx_=nullptr;host_=host;core_=core;return Guards();}
+    bool StartSdk(const D2RL::PluginContext* ctx) noexcept {sdkCtx_=ctx;host_=ctx?ctx->exeBase:0;core_=0;return Guards();}
     bool AwaitingRenderer() const noexcept {uintptr_t value{};return Guards() && Read(host_+Profile::RendererSlotRva,&value,8) && !value;}
     bool Inspect(Observation& value) const noexcept {
         if(!Guards() || !Read(host_+Profile::RendererSlotRva,&value.renderer,8) || value.renderer<65536 ||
@@ -59,7 +70,8 @@ public:
     bool Force(Mode mode) noexcept {
         if(mode==Mode::Auto) return Release();
         Observation before{};unsigned char gate{};
-        if(!Inspect(before) || !Read(core_+Profile::CoreSafetyFlagRva,&gate,1) || (gate&1)) return false;
+        if(!Inspect(before)) return false;
+        if(core_ && (!Read(core_+Profile::CoreSafetyFlagRva,&gate,1) || (gate&1))) return false;
         if(owner_) {
             if(before.renderer!=owner_ || before.overrideTime!=1 || before.pair!=expected_) return false;
         } else {
@@ -95,6 +107,6 @@ public:
         if(current.overrideTime && !before.observed.overrideTime && !Flag(current.renderer,1,0)) return false;
         owner_=before.owner;original_=before.original;expected_=before.expected;Published(before.observed);return true;
     }
-    bool Stop() noexcept {const auto restored=Release();host_=core_=0;return restored;}
+    bool Stop() noexcept {const auto restored=Release();host_=core_=0;sdkCtx_=nullptr;return restored;}
 };
 }

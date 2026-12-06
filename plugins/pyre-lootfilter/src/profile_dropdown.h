@@ -31,27 +31,57 @@ inline constexpr std::array<std::uint8_t, 16> GetLootFilterConfigEntry{
     0x25, 0x58, 0x00, 0x00, 0x00, 0x8B, 0x0D, 0xE5};
 } // namespace Witnesses
 
-[[nodiscard]] inline bool IsInGameFilterActive(std::uintptr_t exeBase) noexcept {
-    if (!exeBase) return false;
-    std::uint64_t strLen = 0;
-    const auto cfgAddr = exeBase + Rva::LootFilterConfigSingleton;
-    if (!Reader::CopyReadable(reinterpret_cast<const void*>(cfgAddr + Rva::OffsetActiveProfileLen),
-                              &strLen, sizeof(strLen))) {
-        return false;
+[[nodiscard]] inline std::uintptr_t ResolveLootFilterConfigSingleton(std::uintptr_t exeBase) noexcept {
+    if (!exeBase) return 0;
+    const auto fallback = exeBase + Rva::LootFilterConfigSingleton;
+    std::uint8_t b[12]{};
+    if (!Reader::CopyReadable(
+            reinterpret_cast<const void*>(exeBase + Rva::GetLootFilterConfig + 0x27),
+            b, sizeof(b))) {
+        return fallback;
     }
-    return strLen > 0;
+    if (b[0] != 0x48 || b[1] != 0x8D || b[2] != 0x05 ||
+        b[7] != 0x48 || b[8] != 0x83 || b[9] != 0xC4 || b[10] != 0x28 || b[11] != 0xC3) {
+        return fallback;
+    }
+    const auto rawDisp = static_cast<std::uint32_t>(b[3]) |
+                         (static_cast<std::uint32_t>(b[4]) << 8) |
+                         (static_cast<std::uint32_t>(b[5]) << 16) |
+                         (static_cast<std::uint32_t>(b[6]) << 24);
+    const auto disp32 = static_cast<std::int32_t>(rawDisp);
+    const auto nextIp = static_cast<std::intptr_t>(exeBase + Rva::GetLootFilterConfig + 0x2E);
+    return static_cast<std::uintptr_t>(nextIp + static_cast<std::intptr_t>(disp32));
 }
 
-[[nodiscard]] inline std::string ReadActiveInGameFilterName(std::uintptr_t exeBase) {
-    if (!exeBase) return {};
-    const auto cfgAddr = exeBase + Rva::LootFilterConfigSingleton;
+[[nodiscard]] inline bool IsInGameFilterActive(std::uintptr_t exeBase) noexcept {
+    const auto cfgAddr = ResolveLootFilterConfigSingleton(exeBase);
+    if (!cfgAddr) return false;
     const char* strPtr = nullptr;
     std::uint64_t strLen = 0;
     if (!Reader::CopyReadable(reinterpret_cast<const void*>(cfgAddr + Rva::OffsetActiveProfileName),
                               &strPtr, sizeof(strPtr)) ||
         !Reader::CopyReadable(reinterpret_cast<const void*>(cfgAddr + Rva::OffsetActiveProfileLen),
                               &strLen, sizeof(strLen)) ||
-        !strPtr || strLen == 0) {
+        !strPtr || strLen == 0 || strLen > 256ULL) {
+        return false;
+    }
+    unsigned char firstChar = 0;
+    if (!Reader::CopyReadable(strPtr, &firstChar, sizeof(firstChar))) {
+        return false;
+    }
+    return firstChar >= 0x20 && firstChar <= 0x7E;
+}
+
+[[nodiscard]] inline std::string ReadActiveInGameFilterName(std::uintptr_t exeBase) {
+    const auto cfgAddr = ResolveLootFilterConfigSingleton(exeBase);
+    if (!cfgAddr) return {};
+    const char* strPtr = nullptr;
+    std::uint64_t strLen = 0;
+    if (!Reader::CopyReadable(reinterpret_cast<const void*>(cfgAddr + Rva::OffsetActiveProfileName),
+                              &strPtr, sizeof(strPtr)) ||
+        !Reader::CopyReadable(reinterpret_cast<const void*>(cfgAddr + Rva::OffsetActiveProfileLen),
+                              &strLen, sizeof(strLen)) ||
+        !strPtr || strLen == 0 || strLen > 256ULL) {
         return {};
     }
     const std::size_t clampedLen =
@@ -61,7 +91,16 @@ inline constexpr std::array<std::uint8_t, 16> GetLootFilterConfigEntry{
         return {};
     }
     buf[clampedLen] = '\0';
-    return std::string(buf, strnlen_s(buf, clampedLen));
+    if (static_cast<unsigned char>(buf[0]) < 0x20 || static_cast<unsigned char>(buf[0]) > 0x7E) {
+        return {};
+    }
+    std::size_t validLen = 0;
+    while (validLen < clampedLen) {
+        const auto ch = static_cast<unsigned char>(buf[validLen]);
+        if (ch < 0x20 || ch > 0x7E) break;
+        ++validLen;
+    }
+    return std::string(buf, validLen);
 }
 
 [[nodiscard]] inline std::string SummarizeErrorForPanelBox(std::string_view lastError) {

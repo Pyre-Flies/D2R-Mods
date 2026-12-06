@@ -1,6 +1,6 @@
 # Pyre Loot Filter (`pyre-lootfilter`)
 
-**Version:** `1.3.1+rev.7`
+**Version:** `1.4.0+rev.0` (Windows x64 / D2RLoader `1.4.0-beta` / plugin ABI `5`)
 
 Clean-room native ground loot filter plugin for D2RLoader.
 

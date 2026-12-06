@@ -45,8 +45,7 @@ bool Guard() noexcept {
         Match(0x9a5d0,QolVendor::ClientUnitBytes,sizeof(QolVendor::ClientUnitBytes)) &&
         Match(TransferItemToInventoryPageRva,QolBelt::Signatures::TransferPage,sizeof(QolBelt::Signatures::TransferPage)) &&
         Match(FinishInventoryInteractionRva,QolBelt::Signatures::FinishInteraction,sizeof(QolBelt::Signatures::FinishInteraction)) &&
-        (!core || (MatchAt(core+CoreGetMaterialsLimitRva,QolMaterials::Signatures::CoreMaterialsLimit,sizeof(QolMaterials::Signatures::CoreMaterialsLimit)) &&
-                   MatchAt(core+CoreGetCounterFullStatusRva,QolMaterials::Signatures::CoreCounterFull,sizeof(QolMaterials::Signatures::CoreCounterFull))));
+        (!core || MatchAt(core+CoreGetCounterFullStatusRva,QolMaterials::Signatures::CoreCounterFull,sizeof(QolMaterials::Signatures::CoreCounterFull)));
 }
 bool HasRoomForClass(uintptr_t exeBase,void* owner,uint32_t classId,int32_t itemQuantity,bool& readOk) noexcept {
     const auto core=reinterpret_cast<uintptr_t>(GetModuleHandleW(L"D2RCore.dll"));

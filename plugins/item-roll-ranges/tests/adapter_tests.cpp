@@ -168,8 +168,8 @@ int main(int argc,char** argv) {
     {
         unsigned char nativeFrame[0x18f0]{};
         const unsigned contaminatedKeyboard=0xa1b2c301;
-        std::memcpy(nativeFrame+0x18ec,&contaminatedKeyboard,4);
-        const auto keyboard=Affixes::Read<unsigned char>(nativeFrame,0x18ec);
+        std::memcpy(nativeFrame+0x18ef,&contaminatedKeyboard,1);
+        const auto keyboard=Affixes::Read<unsigned char>(nativeFrame,0x18ef);
         check(keyboard==1 && FixedHeaderRequest(keyboard!=0,2,0));
         check(!FixedHeaderRequest(keyboard!=0,0,0));
     }
@@ -304,7 +304,7 @@ int main(int argc,char** argv) {
     check(!D2RLoaderLoadPlugin(nullptr));
     auto info=D2RLoaderGetPluginInfo();
     check(std::strcmp(info->id,"item-roll-ranges")==0);
-    check(std::strcmp(info->version,"1.3.1+rev.61")==0);
+    check(std::strcmp(info->version,"1.4.0+rev.0")==0);
     std::puts("Passed real adapter passthrough/ABI, inactive late calls, atomic slot conflict/restore, exported identity.");
 }
 
@@ -481,7 +481,7 @@ void TestAffixRead() {
     const auto hdrKey1=CaptureHeaderBuilderCacheKey(reinterpret_cast<void*>(1),nullptr,unit,5,6,7,nullptr,nullptr,fakeFrame);
     const auto hdrKey2=CaptureHeaderBuilderCacheKey(reinterpret_cast<void*>(1),nullptr,unit,5,6,7,nullptr,nullptr,fakeFrame);
     check(hdrKey1 && hdrKey2 && *hdrKey1==*hdrKey2);
-    fakeFrame[0x18b0]=1;
+    fakeFrame[0x18a8]=1;
     const auto hdrKey3=CaptureHeaderBuilderCacheKey(reinterpret_cast<void*>(1),nullptr,unit,5,6,7,nullptr,nullptr,fakeFrame);
     check(hdrKey3 && *hdrKey1!=*hdrKey3);
     possibleRollPropertyCache={};
